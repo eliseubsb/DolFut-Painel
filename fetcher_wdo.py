@@ -27,7 +27,7 @@ def gerar_grade_wdo():
     except Exception as e:
         print(f"Aviso cotacao USDBRL: {e}")
 
-        spot_pts = spot_dolar * 1000.0
+    spot_pts = spot_dolar * 1000.0
     strike_central = round(spot_pts / 10.0) * 10.0
     # Gera 25 degraus de 10 pontos acima e 25 abaixo (+-250 pts)
     strikes_pts = [strike_central + i * 10.0 for i in range(-25, 26) if (strike_central + i * 10.0) > 3000]
@@ -74,4 +74,4 @@ if __name__ == "__main__":
     df = gerar_grade_wdo()
     if not df.empty:
         df.to_parquet(ARQUIVO_SAIDA, index=False)
-        print(f"SUCESSO: {len(df)} series de 5 em 5 pts salvas em {ARQUIVO_SAIDA}!")
+        print(f"SUCESSO: {len(df)} series de 10 em 10 pts salvas em {ARQUIVO_SAIDA}!")
