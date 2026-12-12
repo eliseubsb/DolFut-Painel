@@ -435,41 +435,57 @@ def gerar_ntsl_wdo(simplificado=False):
         g_txt, d_txt = formatar_valor_fin(gv), formatar_valor_fin(dv)
 
         if simplificado:
-            if nv == cw_pts: tag, cor = "TETO FORTE (Rejeicao)", "clLime"
-            elif nv == pw_pts: tag, cor = "PISO FORTE (Suporte)", "clRed"
-            elif nv == gf_pts: tag, cor = "PONTO DE VIRADA", "clAqua"
-elif gv >= 0: tag, cor = "FREIO (Travado)", "clFuchsia"
-else: tag, cor = "ACELERADOR (Volatil)", "clYellow"
-dir_txt = "COMPRA" if dv >= 0 else "VENDA"
-rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
-else:
-if nv == cw_pts: tag, cor = "CALL WALL", "clLime"
-elif nv == pw_pts: tag, cor = "PUT WALL", "clRed"
-elif nv == gf_pts: tag, cor = "GAMMA FLIP", "clAqua"
-elif gv >= 0: tag, cor = "LONG GEX (+)", "clFuchsia"
-else: tag, cor = "SHORT GEX (-)", "clYellow"
-rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
-linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
-return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
+            if nv == cw_pts:
+                tag, cor = "TETO FORTE (Rejeicao)", "clLime"
+            elif nv == pw_pts:
+                tag, cor = "PISO FORTE (Suporte)", "clRed"
+            elif nv == gf_pts:
+                tag, cor = "PONTO DE VIRADA", "clAqua"
+            elif gv >= 0:
+                tag, cor = "FREIO (Travado)", "clFuchsia"
+            else:
+                tag, cor = "ACELERADOR (Volatil)", "clYellow"
+            dir_txt = "COMPRA" if dv >= 0 else "VENDA"
+            rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
+        else:
+            if nv == cw_pts:
+                tag, cor = "CALL WALL", "clLime"
+            elif nv == pw_pts:
+                tag, cor = "PUT WALL", "clRed"
+            elif nv == gf_pts:
+                tag, cor = "GAMMA FLIP", "clAqua"
+            elif gv >= 0:
+                tag, cor = "LONG GEX (+)", "clFuchsia"
+            else:
+                tag, cor = "SHORT GEX (-)", "clYellow"
+            rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
+
+        linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
+
+    return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
 var
-linesDrawn : boolean;
+  linesDrawn : boolean;
+
 begin
-Plot({spot_int}.0);
-SetPlotColor(1, clAqua);
-SetPlotWidth(1, 2);
-if (not linesDrawn) then
-begin
+  Plot({spot_int}.0);
+  SetPlotColor(1, clAqua);
+  SetPlotWidth(1, 2);
+
+  if (not linesDrawn) then
+  begin
 {linhas}    linesDrawn := true;
-end;
+  end;
 end;"""
+
 ntsl_tec = gerar_ntsl_wdo(simplificado=False)
 ntsl_sim = gerar_ntsl_wdo(simplificado=True)
+
 g1, g2 = st.columns(2)
 with g1:
-st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
-st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
-st.code(ntsl_tec, language="text")
+    st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
+    st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
+    st.code(ntsl_tec, language="text")
 with g2:
-st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
-st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
-st.code(ntsl_sim, language="text")
+    st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
+    st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
+    st.code(ntsl_sim, language="text")
