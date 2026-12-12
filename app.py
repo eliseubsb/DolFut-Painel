@@ -1,4 +1,6 @@
 import os
+import io
+import zipfile
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -58,8 +60,70 @@ def buscar_dolar_ao_vivo():
     except Exception:
         pass
     return 5785.0
-def carregar_dados_wdo(cupom_diff):
+
+def formatar_valor_fin(val_milhoes):
+    val_reais = val_milhoes * 1e6
+    if abs(val_reais) >= 1e6:
+        return f"{val_milhoes:+.2f}M".replace(".", ",")
+    elif abs(val_reais) >= 1e3:
+        return f"{val_reais / 1e3:+.1f}K".replace(".", ",")
+    return f"{val_reais:+.0f}"
+def processar_zip_b3_wdo(arquivo_zip, spot_live_pts, cupom_diff):
+    registros = list()
+    with zipfile.ZipFile(io.BytesIO(arquivo_zip.read())) as z:
+        nome_txt = [f for f in z.namelist() if f.upper().endswith(".TXT")][0]
+        linhas = z.open(nome_txt).read().decode("latin1").splitlines()
+
+    data_arq = "B3"
+    hoje = pd.Timestamp.today().normalize()
+
+    for linha in linhas:
+        if linha.startswith("00"):
+            data_arq = f"{linha[23:31]}"
+        if not linha.startswith("01"):
+            continue
+        ticker = linha[12:24].strip()
+        tp_merc = linha[24:27].strip()
+        if tp_merc in ("070", "080") and ticker.startswith("DOL"):
+            premio_pts = int(linha[108:121]) / 100.0
+            vol_contratos = int(linha[152:170])
+            strike_pts = int(linha[188:201]) / 100.0
+            vencimento = pd.to_datetime(linha[202:210].strip(), format="%Y%m%d")
+
+            if vol_contratos <= 0 or strike_pts < 3000:
+                continue
+
+            dte = max(int(np.busday_count(hoje.date(), vencimento.date())), 1)
+            T = dte / 252.0
+            horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
+            dist_pct = ((strike_pts / spot_live_pts) - 1.0) * 100.0
+            if abs(dist_pct) > 8.0:
+                continue
+
+            tipo = "Call" if tp_merc == "070" else "Put"
+            iv, delta, gamma, vanna = calcular_gregas_wdo(max(premio_pts, 0.5), spot_live_pts, strike_pts, T, cupom_diff, tipo)
+            sinal = 1 if tipo == "Call" else -1
+            fator_g = gamma * (spot_live_pts ** 2) * 0.01 * 10.0 / 1e6
+            fator_d = delta * spot_live_pts * 10.0 / 1e6
+            fator_v = vanna * spot_live_pts * 0.01 * 10.0 / 1e6
+
+            registros.append({
+                "Tipo": tipo, "DTE": dte, "Horizonte": horizonte,
+                "Dist_%": dist_pct, "OI": vol_contratos, "Vol": vol_contratos, "IV_%": iv * 100.0,
+                "DEX_OI": vol_contratos * fator_d, "DEX_Vol": vol_contratos * fator_d,
+                "GEX_OI": sinal * vol_contratos * fator_g, "GEX_Vol": sinal * vol_contratos * fator_g,
+                "Vanna_OI": vol_contratos * fator_v, "Vanna_Vol": vol_contratos * fator_v
+            })
+
+    return pd.DataFrame(registros), spot_live_pts, f"B3 Oficial ZIP ({data_arq})"
+
+def carregar_dados_wdo(cupom_diff, arquivo_upload=None):
     spot_live_pts = buscar_dolar_ao_vivo()
+    if arquivo_upload is not None:
+        df_up, w_up, txt_up = processar_zip_b3_wdo(arquivo_upload, spot_live_pts, cupom_diff)
+        if not df_up.empty:
+            return df_up, w_up, txt_up
+
     if os.path.exists("cadeia_wdo_b3.parquet"):
         df_b3 = pd.read_parquet("cadeia_wdo_b3.parquet")
         data_ref = df_b3["Data_Ref"].iloc[0] if "Data_Ref" in df_b3.columns else "B3"
@@ -123,21 +187,16 @@ def carregar_dados_wdo(cupom_diff):
                     "Vanna_OI": oi * fator_v, "Vanna_Vol": vol_dia * fator_v
                 })
     return pd.DataFrame(registros), spot_live_pts, "Sintetico + Live"
-
-def formatar_valor_fin(val_milhoes):
-    val_reais = val_milhoes * 1e6
-    if abs(val_reais) >= 1e6:
-        return f"{val_milhoes:+.2f}M".replace(".", ",")
-    elif abs(val_reais) >= 1e3:
-        return f"{val_reais / 1e3:+.1f}K".replace(".", ",")
-    return f"{val_reais:+.0f}"
 st.sidebar.header("💵 Filtros Dólar WDO")
 horizontes = st.sidebar.multiselect("Vencimentos:", ("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)", "Longo Prazo (>22 DTE)"), default=("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)"))
 cupom = st.sidebar.slider("Diferencial Juros (Selic - Fed %):", 3.0, 12.0, 7.5, 0.25) / 100.0
 if st.sidebar.button("Atualizar Dolar"):
     st.cache_data.clear()
 
-df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom)
+with st.expander("📂 Subir Arquivo Oficial da B3 (COTAHIST_D...ZIP) — Opcoes Reais de Dolar DOL/WDO", expanded=False):
+    arq_b3_zip = st.file_uploader("Arraste ou selecione o arquivo .ZIP baixado do site da B3:", type=["zip"], key="up_b3_wdo_topo")
+
+df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom, arq_b3_zip)
 
 top1, top2, top3 = st.columns((1.1, 1.1, 2.2))
 with top1:
@@ -217,52 +276,88 @@ with r2:
         <span class="kpi-pill {pill_d}">DEX liquido: R$ {net_dex:,.1f} M</span>
     </div>
     """, unsafe_allow_html=True)
-
 st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)")
 
 y_vals = [f"{p}" for p in grp.index]
 spot_idx = int(np.abs(grp.index - wdo_ref).argmin())
 spot_txt = f"WDO: {wdo_ref:.1f}"
 
-txt_dex = [f"{v:+.0f}M" if abs(v) >= 1 else f"{v*1000:+.0f}K" for v in grp["DEX_OI"]]
-txt_gex = [f"{v:+.0f}M" if abs(v) >= 1 else f"{v*1000:+.0f}K" for v in grp["GEX_OI"]]
-txt_van = [f"{v:+.1f}M" if abs(v) >= 1 else f"{v*1000:+.0f}K" for v in grp["Vanna_OI"]]
+def fmt_val_wdo(v):
+    return f"{v:+.1f}M".replace(".", ",") if abs(v) >= 0.5 else f"{v*1000:+.0f}K"
 
-max_d = max(grp["DEX_OI"].abs().max(), grp["DEX_Vol"].abs().max(), 1) * 1.32
-max_g = max(grp["GEX_OI"].abs().max(), grp["GEX_Vol"].abs().max(), 1) * 1.32
-max_v = max(grp["Vanna_OI"].abs().max(), grp["Vanna_Vol"].abs().max(), 0.5) * 1.35
+def montar_anotacoes_wdo(col_vol, col_oi, max_eixo):
+    anotacoes = []
+    for idx_y, (vv, vo) in enumerate(zip(grp[col_vol], grp[col_oi])):
+        ponta = vv if abs(vv) >= abs(vo) else vo
+        lado_pos = ponta >= 0
+        texto = f"<b>{fmt_val_wdo(vv)} <span style='color:#CBD5E1;'>({fmt_val_wdo(vo)})</span></b>"
+        offset_x = ponta + (max_eixo * 0.03) if lado_pos else ponta - (max_eixo * 0.03)
+        anotacoes.append(dict(
+            x=offset_x, y=idx_y, text=texto,
+            xanchor="left" if lado_pos else "right",
+            yanchor="middle", showarrow=False,
+            font=dict(size=12, color="#FFFFFF")
+        ))
+    return anotacoes
+
+max_d = max(grp["DEX_OI"].abs().max(), grp["DEX_Vol"].abs().max(), 1.0) * 2.45
+max_g = max(grp["GEX_OI"].abs().max(), grp["GEX_Vol"].abs().max(), 1.0) * 2.45
+max_v = max(grp["Vanna_OI"].abs().max(), grp["Vanna_Vol"].abs().max(), 0.5) * 2.50
 
 layout_base = dict(
     paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=12),
-    barmode="overlay", showlegend=False, height=860,
+    barmode="overlay", showlegend=False, height=920,
     yaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=11, color="#FFFFFF")),
-    margin=dict(l=55, r=25, t=45, b=25)
+    margin=dict(l=55, r=20, t=45, b=25)
 )
 
 col_d, col_g, col_v = st.columns(3)
 with col_d:
     fig_d = go.Figure()
-    fig_d.add_trace(go.Bar(y=y_vals, x=grp["DEX_OI"], orientation="h", marker_color=["rgba(0, 230, 118, 0.28)" if v >= 0 else "rgba(255, 145, 0, 0.28)" for v in grp["DEX_OI"]], text=txt_dex, textposition="outside", cliponaxis=False, textfont=dict(size=10, color="#E2E8F0")))
+    fig_d.add_trace(go.Bar(y=y_vals, x=grp["DEX_OI"], orientation="h", marker_color=["rgba(0, 230, 118, 0.25)" if v >= 0 else "rgba(255, 145, 0, 0.25)" for v in grp["DEX_OI"]]))
     fig_d.add_trace(go.Bar(y=y_vals, x=grp["DEX_Vol"], orientation="h", marker_color=["#00E676" if v >= 0 else "#FF9100" for v in grp["DEX_Vol"]], width=0.45))
-    fig_d.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_font=dict(color="#00E5FF", size=11))
-    fig_d.update_layout(title=dict(text="DELTA FLOW (DEX) • OI + Vol", font=dict(size=14, color="#FFFFFF")), xaxis=dict(range=[-max_d, max_d], gridcolor="#1C2128", zerolinecolor="#475569"), **layout_base)
+    fig_d.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_position="top left", annotation_font=dict(color="#00E5FF", size=11))
+    fig_d.update_layout(title=dict(text="DELTA FLOW (DEX) • Hoje (Acum.)", font=dict(size=14, color="#FFFFFF")), xaxis=dict(range=[-max_d, max_d], gridcolor="#1C2128", zerolinecolor="#475569"), annotations=montar_anotacoes_wdo("DEX_Vol", "DEX_OI", max_d), **layout_base)
     st.plotly_chart(fig_d, use_container_width=True)
 
 with col_g:
     fig_g = go.Figure()
-    fig_g.add_trace(go.Bar(y=y_vals, x=grp["GEX_OI"], orientation="h", marker_color=["rgba(170, 0, 255, 0.30)" if v >= 0 else "rgba(255, 145, 0, 0.30)" for v in grp["GEX_OI"]], text=txt_gex, textposition="outside", cliponaxis=False, textfont=dict(size=10, color="#E2E8F0")))
+    fig_g.add_trace(go.Bar(y=y_vals, x=grp["GEX_OI"], orientation="h", marker_color=["rgba(170, 0, 255, 0.28)" if v >= 0 else "rgba(255, 145, 0, 0.28)" for v in grp["GEX_OI"]]))
     fig_g.add_trace(go.Bar(y=y_vals, x=grp["GEX_Vol"], orientation="h", marker_color=["#AA00FF" if v >= 0 else "#FF9100" for v in grp["GEX_Vol"]], width=0.45))
-    fig_g.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_font=dict(color="#00E5FF", size=11))
-    fig_g.update_layout(title=dict(text="EXPOSICAO GAMA (GEX) • OI + Vol", font=dict(size=14, color="#FFFFFF")), xaxis=dict(range=[-max_g, max_g], gridcolor="#1C2128", zerolinecolor="#475569"), **layout_base)
+    fig_g.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_position="top left", annotation_font=dict(color="#00E5FF", size=11))
+    fig_g.update_layout(title=dict(text="EXPOSICAO GAMA (GEX) • Hoje (Acum.)", font=dict(size=14, color="#FFFFFF")), xaxis=dict(range=[-max_g, max_g], gridcolor="#1C2128", zerolinecolor="#475569"), annotations=montar_anotacoes_wdo("GEX_Vol", "GEX_OI", max_g), **layout_base)
     st.plotly_chart(fig_g, use_container_width=True)
 
 with col_v:
     fig_v = go.Figure()
-    fig_v.add_trace(go.Bar(y=y_vals, x=grp["Vanna_OI"], orientation="h", marker_color=["rgba(0, 230, 118, 0.28)" if v >= 0 else "rgba(255, 23, 68, 0.28)" for v in grp["Vanna_OI"]], text=txt_van, textposition="outside", cliponaxis=False, textfont=dict(size=10, color="#E2E8F0")))
+    fig_v.add_trace(go.Bar(y=y_vals, x=grp["Vanna_OI"], orientation="h", marker_color=["rgba(0, 230, 118, 0.25)" if v >= 0 else "rgba(255, 23, 68, 0.25)" for v in grp["Vanna_OI"]]))
     fig_v.add_trace(go.Bar(y=y_vals, x=grp["Vanna_Vol"], orientation="h", marker_color=["#00E676" if v >= 0 else "#FF1744" for v in grp["Vanna_Vol"]], width=0.45))
-    fig_v.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_font=dict(color="#00E5FF", size=11))
-    fig_v.update_layout(title=dict(text="VANNA (dDelta/dVol) • OI + Vol", font=dict(size=14, color="#FFFFFF")), xaxis=dict(range=[-max_v, max_v], gridcolor="#1C2128", zerolinecolor="#475569"), **layout_base)
+    fig_v.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_position="top left", annotation_font=dict(color="#00E5FF", size=11))
+    fig_v.update_layout(title=dict(text="VANNA (dDelta/dVol) • Hoje (Acum.)", font=dict(size=14, color="#FFFFFF")), xaxis=dict(range=[-max_v, max_v], gridcolor="#1C2128", zerolinecolor="#475569"), annotations=montar_anotacoes_wdo("Vanna_Vol", "Vanna_OI", max_v), **layout_base)
     st.plotly_chart(fig_v, use_container_width=True)
+
+l1, l2, l3 = st.columns(3)
+with l1:
+    st.markdown("""<div style="background-color:#11161D; border:1px solid #00E676; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#00E676;">▲ DELTA FLOW DOLAR (DEX)</b><br>
+    • <b>1º Numero (Branco) & Barra Clara:</b> <b>Fluxo de Hoje (Vol)</b>.<br>
+    • <b>2º Numero (Parenteses) & Barra Escura:</b> <b>Acumulado (OI)</b>.<br>
+    • <b>Verde (+ Direita):</b> Compra de WDO. <b>Laranja (- Esquerda):</b> Venda.
+    </div>""", unsafe_allow_html=True)
+with l2:
+    st.markdown("""<div style="background-color:#11161D; border:1px solid #AA00FF; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#D500F9;">● EXPOSICAO GAMA (GEX)</b><br>
+    • <b>Formato na ponta:</b> <b>Hoje (Acumulado)</b> fora das barras.<br>
+    • <b>Roxo (+ Direita):</b> <i>Long Gamma</i> (bancos travam o dolar na faixa).<br>
+    • <b>Laranja (- Esquerda):</b> <i>Short Gamma</i> (bancos aceleram rompimentos).
+    </div>""", unsafe_allow_html=True)
+with l3:
+    st.markdown("""<div style="background-color:#11161D; border:1px solid #FFD600; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#FFD600;">⚡ VANNA (Cupom / Volatilidade)</b><br>
+    • <b>Formato na ponta:</b> <b>Hoje (Acumulado)</b> fora das barras.<br>
+    • <b>Verde (+ Direita):</b> Alta da IV gera compra de WDO.<br>
+    • <b>Vermelho (- Esquerda):</b> Queda da IV (pos-PTAX) gera venda de WDO.
+    </div>""", unsafe_allow_html=True)
 st.write("")
 st.markdown("### 🔥 MOMENTUM REAL WDO — VOL/OI RATIO (URGENCIA POR STRIKE)")
 
@@ -361,6 +456,7 @@ st.markdown(f"""
 </table>
 </div>
 """, unsafe_allow_html=True)
+
 st.write("")
 st.markdown("### 📟 GERADORES PARA O PROFIT PRO — WDO / DOL (TECNICO + SIMPLIFICADO)")
 
