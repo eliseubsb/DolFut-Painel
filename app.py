@@ -90,8 +90,7 @@ def carregar_dados_wdo(cupom_diff):
             })
         if registros:
             return pd.DataFrame(registros), spot_live_pts, f"B3 Oficial ({data_ref})"
-
-      np.random.seed(99)
+    np.random.seed(99)
     registros = []
     for dte in (3, 10, 18, 30):
         T = dte / 252.0
