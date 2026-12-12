@@ -27,10 +27,10 @@ def gerar_grade_wdo():
     except Exception as e:
         print(f"Aviso cotacao USDBRL: {e}")
 
-    spot_pts = spot_dolar * 1000.0
-    strike_central = round(spot_pts / 5.0) * 5.0
-    # Gera 30 degraus de 5 pontos acima e 30 abaixo (+-150 pts)
-    strikes_pts = [strike_central + i * 5.0 for i in range(-30, 31) if (strike_central + i * 5.0) > 3000]
+        spot_pts = spot_dolar * 1000.0
+    strike_central = round(spot_pts / 10.0) * 10.0
+    # Gera 25 degraus de 10 pontos acima e 25 abaixo (+-250 pts)
+    strikes_pts = [strike_central + i * 10.0 for i in range(-25, 26) if (strike_central + i * 10.0) > 3000]
 
     registros = []
     iv_base = 0.145
