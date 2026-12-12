@@ -95,10 +95,10 @@ def carregar_dados_wdo(cupom_diff):
     for dte in (3, 10, 18, 30):
         T = dte / 252.0
         horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
-        for diff_pts in range(-150, 155, 5):
+        for diff_pts in range(-220, 230, 10):
             m = diff_pts / spot_live_pts
             iv = np.clip(0.145 + 0.45 * m + 1.2 * (m ** 2), 0.08, 0.45)
-            strike_sim = round((spot_live_pts + diff_pts) / 5.0) * 5.0
+            strike_sim = round((spot_live_pts + diff_pts) / 10.0) * 10.0
             mult_redondo = 1.65 if (strike_sim % 50 == 0) else (1.35 if (strike_sim % 25 == 0) else 1.0)
             liq = np.exp(-380 * (m ** 2)) * 2200 * mult_redondo
             for tipo, mult in (("Call", 1.3 if m >= 0 else 0.55), ("Put", 1.2 if m <= 0 else 0.55)):
@@ -144,14 +144,14 @@ with top1:
     wdo_input = st.number_input("Cotacao Atual WDO Futuro (Pts)", min_value=3000.0, max_value=9000.0, value=float(round(wdo_auto, 1)), step=2.5)
 wdo_ref = wdo_input
 
-df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 5.0).round(0).astype(int) * 5
+df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 10.0).round(0).astype(int) * 10
 df_horiz = df_raw[df_raw["Horizonte"].isin(horizontes)].copy()
 
 niveis_unicos = sorted(df_horiz["Nivel_WDO"].unique())
-spot_5 = int(round(wdo_ref / 5.0)) * 5
-niveis_acima = [n for n in niveis_unicos if n > spot_5][:19]
-niveis_abaixo = [n for n in niveis_unicos if n < spot_5][-19:]
-niveis_alvo = set(niveis_acima + niveis_abaixo + ([spot_5] if spot_5 in niveis_unicos else []))
+spot_10 = int(round(wdo_ref / 10.0)) * 10
+niveis_acima = [n for n in niveis_unicos if n > spot_10][:19]
+niveis_abaixo = [n for n in niveis_unicos if n < spot_10][-19:]
+niveis_alvo = set(niveis_acima + niveis_abaixo + ([spot_10] if spot_10 in niveis_unicos else []))
 
 df = df_horiz[df_horiz["Nivel_WDO"].isin(niveis_alvo)]
 
@@ -184,7 +184,7 @@ with top2:
 with top3:
     st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (19 ACIMA + 19 ABAIXO • 5 EM 5 PTS)</div>
+        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)</div>
         <div style="font-size:1.10rem; font-weight:700; color:#F8FAFC; margin-top:8px;">
             Gamma Flip: <span style="color:#00E5FF;">{gf_pts} pts</span> &nbsp;|&nbsp;
             Call Wall: <span style="color:#00E676;">{cw_pts} pts</span> &nbsp;|&nbsp;
@@ -218,7 +218,7 @@ with r2:
     </div>
     """, unsafe_allow_html=True)
 
-st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (19 ACIMA + 19 ABAIXO)")
+st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)")
 
 y_vals = [f"{p}" for p in grp.index]
 spot_idx = int(np.abs(grp.index - wdo_ref).argmin())
@@ -285,7 +285,7 @@ fig_mom_w.update_layout(
 st.plotly_chart(fig_mom_w, use_container_width=True)
 
 st.write("")
-st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (19 ACIMA + 19 ABAIXO • 5 EM 5 PTS)")
+st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)")
 
 linhas_wdo_tab = list()
 for nv_w in sorted(df["Nivel_WDO"].unique(), reverse=True):
@@ -301,9 +301,9 @@ for nv_w in sorted(df["Nivel_WDO"].unique(), reverse=True):
     ratio_w = (vc + vp) / max(oic + oip, 1)
     dist_w = abs((nv_w / wdo_ref) - 1.0) * 100.0
 
-    if ratio_w > 0.95 and dist_w <= 0.8 and vc > vp:
+    if ratio_w > 0.95 and dist_w <= 1.2 and vc > vp:
         st_w = "🟢 Abertura Call (Alta)"
-    elif ratio_w > 0.95 and dist_w <= 0.8 and vp >= vc:
+    elif ratio_w > 0.95 and dist_w <= 1.2 and vp >= vc:
         st_w = "🔴 Abertura Put (Queda)"
     elif ratio_w <= 0.45:
         st_w = "🔵 Muro Passivo (Defesa)"
@@ -354,7 +354,7 @@ st.markdown(f"""
     <td style="padding:7px;"><b>Rejeicao / Lateralizacao:</b> Alta chance de deixar pavio e voltar para o meio do canal. Bom ponto para <b>operacoes de reversao</b>.</td>
   </tr>
   <tr>
-    <td style="padding:7px;"><b>🟡 Realizacao / Giro</b><br><span style="color:#FFD600; font-size:0.78rem;">Niveis extremos (&gt; 0,8% do Spot)</span></td>
+    <td style="padding:7px;"><b>🟡 Realizacao / Giro</b><br><span style="color:#FFD600; font-size:0.78rem;">Niveis extremos (&gt; 1,2% do Spot)</span></td>
     <td style="padding:7px;">Quem comprou opcoes antes esta vendendo no alvo para embolsar lucro. O <i>Market Maker</i> desfaz o hedge contrario.</td>
     <td style="padding:7px;"><b>Exaustao de Movimento:</b> Ponto ideal para <b>zerar operacoes a favor da tendencia</b> e aguardar confirmacao antes de novas entradas.</td>
   </tr>
