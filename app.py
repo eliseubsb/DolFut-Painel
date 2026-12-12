@@ -131,3 +131,191 @@ def formatar_valor_fin(val_milhoes):
     elif abs(val_reais) >= 1e3:
         return f"{val_reais / 1e3:+.1f}K".replace(".", ",")
     return f"{val_reais:+.0f}"
+st.sidebar.header("💵 Filtros Dólar WDO")
+horizontes = st.sidebar.multiselect("Vencimentos:", ("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)", "Longo Prazo (>22 DTE)"), default=("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)"))
+cupom = st.sidebar.slider("Diferencial Juros (Selic - Fed %):", 3.0, 12.0, 7.5, 0.25) / 100.0
+if st.sidebar.button("Atualizar Dolar"):
+    st.cache_data.clear()
+
+df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom)
+
+top1, top2, top3 = st.columns((1.1, 1.1, 2.2))
+with top1:
+    wdo_input = st.number_input("Cotacao Atual WDO Futuro (Pts)", min_value=3000.0, max_value=9000.0, value=float(round(wdo_auto, 1)), step=2.5)
+wdo_ref = wdo_input
+
+# Projeta nos strikes redondos de 25 em 25 pontos do WDO (ex: 5800, 5825, 5850)
+df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 25.0).round(0).astype(int) * 25
+df = df_raw[(df_raw["Horizonte"].isin(horizontes)) & (df_raw["Nivel_WDO"].between(wdo_ref - 300, wdo_ref + 300))]
+
+if df.empty:
+    st.warning("Selecione pelo menos um horizonte na barra lateral.")
+    st.stop()
+
+grp = df.groupby("Nivel_WDO").agg(
+    DEX_OI=("DEX_OI", "sum"), DEX_Vol=("DEX_Vol", "sum"),
+    GEX_OI=("GEX_OI", "sum"), GEX_Vol=("GEX_Vol", "sum"),
+    Vanna_OI=("Vanna_OI", "sum"), Vanna_Vol=("Vanna_Vol", "sum"),
+    OI=("OI", "sum"), Vol=("Vol", "sum")
+).sort_index()
+
+net_gex = grp["GEX_OI"].sum()
+net_dex = grp["DEX_OI"].sum()
+cw_pts = int(df[df["Tipo"] == "Call"].groupby("Nivel_WDO")["GEX_OI"].sum().idxmax())
+pw_pts = int(df[df["Tipo"] == "Put"].groupby("Nivel_WDO")["GEX_OI"].sum().idxmin())
+gf_pts = int(grp["GEX_OI"].abs().idxmin())
+
+with top2:
+    st.markdown(f"""
+    <div class="kpi-card">
+        <div class="kpi-title">SPOT / WDO REFERENCIA</div>
+        <div class="kpi-main">{wdo_ref:,.1f} pts</div>
+        <span class="kpi-pill kpi-pill-green">Fonte: {fonte_txt}</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+with top3:
+    st.markdown(f"""
+    <div class="kpi-card">
+        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (WDO / DOL)</div>
+        <div style="font-size:1.10rem; font-weight:700; color:#F8FAFC; margin-top:8px;">
+            Gamma Flip: <span style="color:#00E5FF;">{gf_pts} pts</span> &nbsp;|&nbsp;
+            Call Wall: <span style="color:#00E676;">{cw_pts} pts</span> &nbsp;|&nbsp;
+            Put Wall: <span style="color:#FF9100;">{pw_pts} pts</span>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+st.write("")
+
+r1, r2 = st.columns(2)
+with r1:
+    regime_g = "MM LONGO (Dólar Travado)" if net_gex >= 0 else "MM CURTO (Dólar Direcional)"
+    pill_g = "kpi-pill-green" if net_gex >= 0 else "kpi-pill-red"
+    st.markdown(f"""
+    <div class="kpi-card">
+        <div class="kpi-title">REGIME GAMA DOLAR</div>
+        <div class="kpi-main">{regime_g}</div>
+        <span class="kpi-pill {pill_g}">GEX liquido: R$ {net_gex:,.1f} M</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+with r2:
+    regime_d = "FLUXO COMPRADOR (Alta WDO)" if net_dex >= 0 else "FLUXO VENDEDOR (Queda WDO)"
+    pill_d = "kpi-pill-green" if net_dex >= 0 else "kpi-pill-red"
+    st.markdown(f"""
+    <div class="kpi-card">
+        <div class="kpi-title">FLUXO DELTA DOLAR</div>
+        <div class="kpi-main">{regime_d}</div>
+        <span class="kpi-pill {pill_d}">DEX liquido: R$ {net_dex:,.1f} M</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (WDO)")
+
+y_vals = [f"{p}" for p in grp.index]
+spot_idx = int(np.abs(grp.index - wdo_ref).argmin())
+spot_txt = f"WDO: {wdo_ref:.1f}"
+
+layout_triplo = dict(
+    paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=13),
+    barmode="overlay", showlegend=False, height=540,
+    xaxis=dict(gridcolor="#1C2128", zerolinecolor="#475569", tickfont=dict(size=12, color="#CBD5E1")),
+    yaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=13, color="#FFFFFF")),
+    margin=dict(l=65, r=15, t=45, b=25)
+)
+
+col_d, col_g, col_v = st.columns(3)
+with col_d:
+    fig_d = go.Figure()
+    fig_d.add_trace(go.Bar(y=y_vals, x=grp["DEX_OI"], orientation="h", marker_color=["rgba(0, 230, 118, 0.25)" if v >= 0 else "rgba(255, 145, 0, 0.25)" for v in grp["DEX_OI"]]))
+    fig_d.add_trace(go.Bar(y=y_vals, x=grp["DEX_Vol"], orientation="h", marker_color=["#00E676" if v >= 0 else "#FF9100" for v in grp["DEX_Vol"]], width=0.45))
+    fig_d.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_font=dict(color="#00E5FF", size=12))
+    fig_d.update_layout(title=dict(text="DELTA FLOW (DEX) • OI + Vol", font=dict(size=14, color="#FFFFFF")), **layout_triplo)
+    st.plotly_chart(fig_d, use_container_width=True)
+
+with col_g:
+    fig_g = go.Figure()
+    fig_g.add_trace(go.Bar(y=y_vals, x=grp["GEX_OI"], orientation="h", marker_color=["rgba(170, 0, 255, 0.28)" if v >= 0 else "rgba(255, 145, 0, 0.28)" for v in grp["GEX_OI"]]))
+    fig_g.add_trace(go.Bar(y=y_vals, x=grp["GEX_Vol"], orientation="h", marker_color=["#AA00FF" if v >= 0 else "#FF9100" for v in grp["GEX_Vol"]], width=0.45))
+    fig_g.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_font=dict(color="#00E5FF", size=12))
+    fig_g.update_layout(title=dict(text="EXPOSICAO GAMA (GEX) • OI + Vol", font=dict(size=14, color="#FFFFFF")), **layout_triplo)
+    st.plotly_chart(fig_g, use_container_width=True)
+
+with col_v:
+    fig_v = go.Figure()
+    fig_v.add_trace(go.Bar(y=y_vals, x=grp["Vanna_OI"], orientation="h", marker_color=["rgba(0, 230, 118, 0.25)" if v >= 0 else "rgba(255, 23, 68, 0.25)" for v in grp["Vanna_OI"]]))
+    fig_v.add_trace(go.Bar(y=y_vals, x=grp["Vanna_Vol"], orientation="h", marker_color=["#00E676" if v >= 0 else "#FF1744" for v in grp["Vanna_Vol"]], width=0.45))
+    fig_v.add_hline(y=spot_idx, line_dash="dash", line_color="#00E5FF", line_width=2, annotation_text=spot_txt, annotation_font=dict(color="#00E5FF", size=12))
+    fig_v.update_layout(title=dict(text="VANNA (dDelta/dVol) • OI + Vol", font=dict(size=14, color="#FFFFFF")), **layout_triplo)
+    st.plotly_chart(fig_v, use_container_width=True)
+
+st.write("")
+st.markdown("### 📟 GERADORES PARA O PROFIT PRO — WDO / DOL (TECNICO + SIMPLIFICADO)")
+
+df_raw["Vol_Pos"] = np.where(df_raw["Tipo"] == "Call", df_raw["Vol"], 0)
+df_raw["Vol_Neg"] = np.where(df_raw["Tipo"] == "Put", -df_raw["Vol"], 0)
+df_exp = df_raw.groupby("Nivel_WDO").agg(DEX_OI=("DEX_OI", "sum"), GEX_OI=("GEX_OI", "sum"), Vol_Pos=("Vol_Pos", "sum"), Vol_Neg=("Vol_Neg", "sum")).reset_index().sort_values("Nivel_WDO")
+df_exp["Forca"] = df_exp["GEX_OI"].abs() * 10 + df_exp["DEX_OI"].abs() + (df_exp["Vol_Pos"] + df_exp["Vol_Neg"].abs()) / 50000.0
+
+spot_int = int(round(wdo_ref))
+acima_9 = df_exp[df_exp["Nivel_WDO"] > spot_int].sort_values("Nivel_WDO", ascending=True).head(9)
+abaixo_9 = df_exp[df_exp["Nivel_WDO"] < spot_int].sort_values("Nivel_WDO", ascending=False).head(9)
+grade_18 = pd.concat([acima_9, abaixo_9]).sort_values("Nivel_WDO", ascending=False)
+max_f = max(grade_18["Forca"].max(), 0.001) if not grade_18.empty else 1.0
+
+def gerar_ntsl_wdo(simplificado=False):
+    linhas = ""
+    for _, r in grade_18.iterrows():
+        nv = int(r["Nivel_WDO"])
+        gv, dv = float(r["GEX_OI"]), float(r["DEX_OI"])
+        vpc, vnc = int(round(r["Vol_Pos"] / 1000.0)), int(round(abs(r["Vol_Neg"]) / 1000.0))
+        esp = int(np.clip(round((r["Forca"] / max_f) * 4), 1, 4))
+        est = 0 if esp >= 3 else 1
+        g_txt, d_txt = formatar_valor_fin(gv), formatar_valor_fin(dv)
+
+        if simplificado:
+            if nv == cw_pts: tag, cor = "TETO FORTE (Rejeicao)", "clLime"
+            elif nv == pw_pts: tag, cor = "PISO FORTE (Suporte)", "clRed"
+            elif nv == gf_pts: tag, cor = "PONTO DE VIRADA", "clAqua"
+            elif gv >= 0: tag, cor = "FREIO (Travado)", "clFuchsia"
+            else: tag, cor = "ACELERADOR (Volatil)", "clYellow"
+            dir_txt = "COMPRA" if dv >= 0 else "VENDA"
+            rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
+        else:
+            if nv == cw_pts: tag, cor = "CALL WALL", "clLime"
+            elif nv == pw_pts: tag, cor = "PUT WALL", "clRed"
+            elif nv == gf_pts: tag, cor = "GAMMA FLIP", "clAqua"
+            elif gv >= 0: tag, cor = "LONG GEX (+)", "clFuchsia"
+            else: tag, cor = "SHORT GEX (-)", "clYellow"
+            rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
+
+        linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
+
+    return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
+var
+  linesDrawn : boolean;
+
+begin
+  Plot({spot_int}.0);
+  SetPlotColor(1, clAqua);
+  SetPlotWidth(1, 2);
+
+  if (not linesDrawn) then
+  begin
+{linhas}    linesDrawn := true;
+  end;
+end;"""
+
+ntsl_tec = gerar_ntsl_wdo(simplificado=False)
+ntsl_sim = gerar_ntsl_wdo(simplificado=True)
+
+g1, g2 = st.columns(2)
+with g1:
+    st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
+    st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
+    st.code(ntsl_tec, language="text")
+with g2:
+    st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
+    st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
+    st.code(ntsl_sim, language="text")
