@@ -91,20 +91,22 @@ def carregar_dados_wdo(cupom_diff):
         if registros:
             return pd.DataFrame(registros), spot_live_pts, f"B3 Oficial ({data_ref})"
 
-    np.random.seed(99)
+      np.random.seed(99)
     registros = []
     for dte in (3, 10, 18, 30):
         T = dte / 252.0
         horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
-        for m in np.arange(-0.05, 0.055, 0.004):
+        for diff_pts in range(-150, 155, 5):
+            m = diff_pts / spot_live_pts
             iv = np.clip(0.145 + 0.45 * m + 1.2 * (m ** 2), 0.08, 0.45)
-            liq = np.exp(-320 * (m ** 2)) * 4500
+            strike_sim = round((spot_live_pts + diff_pts) / 5.0) * 5.0
+            mult_redondo = 1.6 if (strike_sim % 50 == 0) else (1.3 if (strike_sim % 25 == 0) else 1.0)
+            liq = np.exp(-320 * (m ** 2)) * 1800 * mult_redondo
             for tipo, mult in (("Call", 1.3 if m >= 0 else 0.55), ("Put", 1.2 if m <= 0 else 0.55)):
                 oi = int(np.random.poisson(liq * mult))
                 if oi == 0:
                     continue
                 vol_dia = int(oi * np.random.uniform(0.25, 1.4))
-                strike_sim = spot_live_pts * (1 + m)
                 d1 = (np.log(spot_live_pts / strike_sim) + (cupom_diff + 0.5 * iv ** 2) * T) / (iv * np.sqrt(T))
                 d2 = d1 - iv * np.sqrt(T)
                 gamma = norm.pdf(d1) / (spot_live_pts * iv * np.sqrt(T))
@@ -130,11 +132,23 @@ def formatar_valor_fin(val_milhoes):
     elif abs(val_reais) >= 1e3:
         return f"{val_reais / 1e3:+.1f}K".replace(".", ",")
     return f"{val_reais:+.0f}"
+
 st.sidebar.header("💵 Filtros Dólar WDO")
 horizontes = st.sidebar.multiselect("Vencimentos:", ("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)", "Longo Prazo (>22 DTE)"), default=("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)"))
 cupom = st.sidebar.slider("Diferencial Juros (Selic - Fed %):", 3.0, 12.0, 7.5, 0.25) / 100.0
 if st.sidebar.button("Atualizar Dolar"):
     st.cache_data.clear()
+
+df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom)
+
+top1, top2, top3 = st.columns((1.1, 1.1, 2.2))
+with top1:
+    wdo_input = st.number_input("Cotacao Atual WDO Futuro (Pts)", min_value=3000.0, max_value=9000.0, value=float(round(wdo_auto, 1)), step=2.5)
+wdo_ref = wdo_input
+
+# Projeta nos strikes de 5 em 5 pontos do WDO (ex: 5770, 5775, 5780, 5785)
+df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 5.0).round(0).astype(int) * 5
+df = df_raw[(df_raw["Horizonte"].isin(horizontes)) & (df_raw["Nivel_WDO"].between(wdo_ref - 80, wdo_ref + 80))]
 
 df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom)
 
