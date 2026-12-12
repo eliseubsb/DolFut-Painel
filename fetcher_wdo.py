@@ -28,10 +28,10 @@ def gerar_grade_wdo():
     except Exception as e:
         print(f"Aviso cotacao USDBRL: {e}")
 
-    # Strikes em pontos de WDO (degraus de 25 pontos ao redor do Spot, ex: 5800, 5825, 5850...)
+       # Strikes em pontos de WDO (degraus de 5 em 5 pontos ao redor do Spot)
     spot_pts = spot_dolar * 1000.0
-    strike_central = round(spot_pts / 25.0) * 25.0
-    strikes_pts = [strike_central + i * 25.0 for i in range(-18, 19) if (strike_central + i * 25.0) > 3000]
+    strike_central = round(spot_pts / 5.0) * 5.0
+    strikes_pts = [strike_central + i * 5.0 for i in range(-40, 41) if (strike_central + i * 5.0) > 3000]
 
     registros = []
     iv_base = 0.145  # Volatilidade implicita tipica do Dolar BRL (~14.5% a.a.)
