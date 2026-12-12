@@ -250,72 +250,160 @@ with col_v:
     fig_v.update_layout(title=dict(text="VANNA (dDelta/dVol) • OI + Vol", font=dict(size=14, color="#FFFFFF")), **layout_triplo)
     st.plotly_chart(fig_v, use_container_width=True)
 
+l1, l2, l3 = st.columns(3)
+with l1:
+    st.markdown("""<div style="background-color:#11161D; border:1px solid #00E676; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#00E676;">▲ DELTA FLOW DOLAR (DEX)</b><br>
+    • <b>Verde (+):</b> Fluxo comprador no WDO (pressao de alta).<br>
+    • <b>Laranja (-):</b> Fluxo vendedor no WDO (pressao de queda).<br>
+    • <b>Solida:</b> Volume do pregao. <b>Translucida:</b> Estoque OI.
+    </div>""", unsafe_allow_html=True)
+with l2:
+    st.markdown("""<div style="background-color:#11161D; border:1px solid #AA00FF; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#D500F9;">● EXPOSICAO GAMA (GEX)</b><br>
+    • <b>Roxo (+):</b> Long Gamma (Bancos vendem na alta e compram na queda, travando o WDO).<br>
+    • <b>Laranja (-):</b> Short Gamma (Bancos aceleram rompimentos).<br>
+    • <b>Cruzamento zero:</b> Gamma Flip.
+    </div>""", unsafe_allow_html=True)
+with l3:
+    st.markdown("""<div style="background-color:#11161D; border:1px solid #FFD600; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#FFD600;">⚡ VANNA (Cupom / Volatilidade)</b><br>
+    • <b>Verde (+):</b> Se a IV do dolar subir, dealers compram WDO.<br>
+    • <b>Vermelho (-):</b> Se a IV cair (pos-PTAX/Payroll), dealers vendem WDO.
+    </div>""", unsafe_allow_html=True)
+
 st.write("")
-st.markdown("### 📟 GERADORES PARA O PROFIT PRO — WDO / DOL (TECNICO + SIMPLIFICADO)")
+st.markdown("### 🔥 MOMENTUM REAL WDO — VOL/OI RATIO (URGENCIA POR STRIKE)")
 
-df_raw["Vol_Pos"] = np.where(df_raw["Tipo"] == "Call", df_raw["Vol"], 0)
-df_raw["Vol_Neg"] = np.where(df_raw["Tipo"] == "Put", -df_raw["Vol"], 0)
-df_exp = df_raw.groupby("Nivel_WDO").agg(DEX_OI=("DEX_OI", "sum"), GEX_OI=("GEX_OI", "sum"), Vol_Pos=("Vol_Pos", "sum"), Vol_Neg=("Vol_Neg", "sum")).reset_index().sort_values("Nivel_WDO")
-df_exp["Forca"] = df_exp["GEX_OI"].abs() * 10 + df_exp["DEX_OI"].abs() + (df_exp["Vol_Pos"] + df_exp["Vol_Neg"].abs()) / 50000.0
+df_calls_w = df[df["Tipo"] == "Call"].groupby("Nivel_WDO").agg(Vol=("Vol", "sum"), OI=("OI", "sum"))
+df_puts_w = df[df["Tipo"] == "Put"].groupby("Nivel_WDO").agg(Vol=("Vol", "sum"), OI=("OI", "sum"))
+rat_c = (df_calls_w["Vol"] / df_calls_w["OI"].replace(0, 1)).fillna(0)
+rat_p = (df_puts_w["Vol"] / df_puts_w["OI"].replace(0, 1)).fillna(0)
 
-spot_int = int(round(wdo_ref))
-acima_9 = df_exp[df_exp["Nivel_WDO"] > spot_int].sort_values("Nivel_WDO", ascending=True).head(9)
-abaixo_9 = df_exp[df_exp["Nivel_WDO"] < spot_int].sort_values("Nivel_WDO", ascending=False).head(9)
-grade_18 = pd.concat([acima_9, abaixo_9]).sort_values("Nivel_WDO", ascending=False)
-max_f = max(grade_18["Forca"].max(), 0.001) if not grade_18.empty else 1.0
+fig_mom_w = go.Figure()
+fig_mom_w.add_trace(go.Bar(x=[str(p) for p in rat_c.index], y=rat_c.values, name="CALL Vol/OI (Alta)", marker_color="#00E676"))
+fig_mom_w.add_trace(go.Bar(x=[str(p) for p in rat_p.index], y=rat_p.values, name="PUT Vol/OI (Queda)", marker_color="#FF1744"))
+fig_mom_w.add_hline(y=2.5, line_dash="dot", line_color="#FFD600", annotation_text="FLUXO ELEVADO (2.5x)")
+fig_mom_w.update_layout(
+    paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=12),
+    barmode="group", height=320, yaxis_title="Vol/OI Ratio",
+    xaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=12, color="#FFFFFF")),
+    yaxis=dict(gridcolor="#1C2128", tickfont=dict(size=12, color="#CBD5E1")),
+    margin=dict(l=15, r=15, t=35, b=20)
+)
+st.plotly_chart(fig_mom_w, use_container_width=True)
 
-def gerar_ntsl_wdo(simplificado=False):
-    linhas = ""
-    for _, r in grade_18.iterrows():
-        nv = int(r["Nivel_WDO"])
-        gv, dv = float(r["GEX_OI"]), float(r["DEX_OI"])
-        vpc, vnc = int(round(r["Vol_Pos"] / 1000.0)), int(round(abs(r["Vol_Neg"]) / 1000.0))
-        esp = int(np.clip(round((r["Forca"] / max_f) * 4), 1, 4))
-        est = 0 if esp >= 3 else 1
-        g_txt, d_txt = formatar_valor_fin(gv), formatar_valor_fin(dv)
+st.write("")
+st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (OI • VOL • GEX • DEX + FLUXO)")
 
-        if simplificado:
-            if nv == cw_pts: tag, cor = "TETO FORTE (Rejeicao)", "clLime"
-            elif nv == pw_pts: tag, cor = "PISO FORTE (Suporte)", "clRed"
-            elif nv == gf_pts: tag, cor = "PONTO DE VIRADA", "clAqua"
-            elif gv >= 0: tag, cor = "FREIO (Travado)", "clFuchsia"
-            else: tag, cor = "ACELERADOR (Volatil)", "clYellow"
-            dir_txt = "COMPRA" if dv >= 0 else "VENDA"
-            rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
-        else:
-            if nv == cw_pts: tag, cor = "CALL WALL", "clLime"
-            elif nv == pw_pts: tag, cor = "PUT WALL", "clRed"
-            elif nv == gf_pts: tag, cor = "GAMMA FLIP", "clAqua"
-            elif gv >= 0: tag, cor = "LONG GEX (+)", "clFuchsia"
-            else: tag, cor = "SHORT GEX (-)", "clYellow"
-            rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
+st.markdown("""
+<div style="background-color:#11161D; border:1px solid #232A34; border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:0.83rem;">
+<b style="color:#00E5FF;">📖 GUIA RAPIDO WDO:</b> &nbsp;
+<b>🔵 Muro Passivo:</b> Trava / Rejeicao (opera retorno ao meio) &nbsp;|&nbsp;
+<b>🟢/🔴 Abertura Nova:</b> Impulso / Rompimento (segue o fluxo) &nbsp;|&nbsp;
+<b>🟡 Realizacao:</b> Exaustao no alvo (realizar parciais)
+</div>
+""", unsafe_allow_html=True)
 
-        linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
+linhas_wdo_tab = list()
+for nv_w in sorted(df["Nivel_WDO"].unique(), reverse=True):
+    sub_w = df[df["Nivel_WDO"] == nv_w]
+    sc = sub_w[sub_w["Tipo"] == "Call"]
+    sp = sub_w[sub_w["Tipo"] == "Put"]
 
-    return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
-var
-  linesDrawn : boolean;
+    oic, oip = int(sc["OI"].sum()), int(sp["OI"].sum())
+    vc, vp = int(sc["Vol"].sum()), int(sp["Vol"].sum())
+    ng, nd = float(sub_w["GEX_OI"].sum()), float(sub_w["DEX_OI"].sum())
+    iv_m = float(sub_w["IV_%"].mean())
 
-begin
-  Plot({spot_int}.0);
-  SetPlotColor(1, clAqua);
-  SetPlotWidth(1, 2);
+    ratio_w = (vc + vp) / max(oic + oip, 1)
+    dist_w = abs((nv_w / wdo_ref) - 1.0) * 100.0
 
-  if (not linesDrawn) then
-  begin
-{linhas}    linesDrawn := true;
-  end;
-end;"""
+    if ratio_w > 0.95 and dist_w <= 1.2 and vc > vp:
+        st_w = "🟢 Abertura Call (Alta)"
+    elif ratio_w > 0.95 and dist_w <= 1.2 and vp >= vc:
+        st_w = "🔴 Abertura Put (Queda)"
+    elif ratio_w <= 0.45:
+        st_w = "🔵 Muro Passivo (Defesa)"
+    else:
+        st_w = "🟡 Realizacao / Giro"
 
-ntsl_tec = gerar_ntsl_wdo(simplificado=False)
-ntsl_sim = gerar_ntsl_wdo(simplificado=True)
+    linhas_wdo_tab.append({
+        "Nivel_WDO": int(nv_w), "Status_Fluxo": st_w,
+        "OI_Call": oic, "OI_Put": oip, "Vol_Call": vc, "Vol_Put": vp,
+        "Net_GEX": ng, "Net_DEX": nd, "IV_%": iv_m
+    })
 
-g1, g2 = st.columns(2)
-with g1:
-    st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
-    st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
-    st.code(ntsl_tec, language="text")
-with g2:
-    st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
-    st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
-    st.code(ntsl_sim, language="text")
+df_tab_wdo = pd.DataFrame(linhas_wdo_tab)
+df_tab_wdo["GEX_Acumulado"] = df_tab_wdo["Net_GEX"].cumsum()
+
+st.dataframe(
+    df_tab_wdo[["Nivel_WDO", "Status_Fluxo", "OI_Call", "OI_Put", "Vol_Call", "Vol_Put", "Net_GEX", "GEX_Acumulado", "Net_DEX", "IV_%"]].style.format({
+        "Nivel_WDO": "{:.0f} pts", "OI_Call": "{:,.0f}", "OI_Put": "{:,.0f}",
+        "Vol_Call": "{:,.0f}", "Vol_Put": "{:,.0f}",
+        "Net_GEX": "R$ {:+.2f} M", "GEX_Acumulado": "R$ {:+.2f} M",
+        "Net_DEX": "R$ {:+.2f} M", "IV_%": "{:.1f}%"
+    }),
+    use_container_width=True, hide_index=True, height=440
+)
+
+st.write("")
+st.markdown("### 📈 PROJECAO NO GRAFICO DO WDO (ESCALA DE PRECO ESTILO PROFIT)")
+
+iv_wdo_media = df["IV_%"].mean() / 100.0
+dte_wdo_medio = max(df["DTE"].mean(), 1)
+mov_wdo_pts = wdo_ref * iv_wdo_media * np.sqrt(dte_wdo_medio / 252.0)
+teto_wdo = int(round(wdo_ref + mov_wdo_pts))
+piso_wdo = int(round(wdo_ref - mov_wdo_pts))
+
+np.random.seed(22)
+hist_wdo = (wdo_ref - np.cumsum(np.random.normal(0, 6.5, 30)[::-1])[::-1]).round(1).tolist()
+hist_wdo[-1] = wdo_ref
+x_hist_w = list(range(-len(hist_wdo) + 1, 1))
+x_fut_w = list(range(0, 16))
+
+fig_proj_w = go.Figure()
+fig_proj_w.add_trace(go.Scatter(
+    x=x_fut_w + x_fut_w[::-1],
+    y=[wdo_ref + mov_wdo_pts * np.sqrt(i / 15.0) for i in range(16)] +
+      [wdo_ref - mov_wdo_pts * np.sqrt(i / 15.0) for i in range(15, -1, -1)],
+    fill="toself", fillcolor="rgba(0, 229, 255, 0.08)", line=dict(color="rgba(0,0,0,0)"), name="Cone IV Dolar"
+))
+fig_proj_w.add_trace(go.Scatter(x=x_hist_w, y=hist_wdo, mode="lines", name="Preco WDO", line=dict(color="#FFFFFF", width=2.5)))
+fig_proj_w.add_trace(go.Scatter(x=x_fut_w, y=[wdo_ref + (cw_pts - wdo_ref) * (i / 15.0) for i in range(16)], mode="lines", name=f"Alvo Call Wall ({cw_pts})", line=dict(color="#00E676", width=2.5, dash="dash")))
+fig_proj_w.add_trace(go.Scatter(x=x_fut_w, y=[wdo_ref + (pw_pts - wdo_ref) * (i / 15.0) for i in range(16)], mode="lines", name=f"Alvo Put Wall ({pw_pts})", line=dict(color="#FF1744", width=2.5, dash="dash")))
+
+fig_proj_w.add_hline(y=cw_pts, line_dash="solid", line_color="#00E676", line_width=1.5, annotation_text=f"CALL WALL: {cw_pts}", annotation_position="top left", annotation_font=dict(color="#00E676"))
+fig_proj_w.add_hline(y=wdo_ref, line_dash="solid", line_color="#FFD600", line_width=2, annotation_text=f"WDO ATUAL: {wdo_ref:.1f}", annotation_position="top left", annotation_font=dict(color="#FFD600"))
+fig_proj_w.add_hline(y=gf_pts, line_dash="dash", line_color="#00E5FF", line_width=1.2, annotation_text=f"GAMMA FLIP: {gf_pts}", annotation_position="bottom left", annotation_font=dict(color="#00E5FF"))
+fig_proj_w.add_hline(y=pw_pts, line_dash="solid", line_color="#FF1744", line_width=1.5, annotation_text=f"PUT WALL: {pw_pts}", annotation_position="bottom left", annotation_font=dict(color="#FF1744"))
+fig_proj_w.add_vline(x=0, line_dash="dot", line_color="#475569", line_width=1.5)
+
+fig_proj_w.update_layout(
+    paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=12), height=460,
+    xaxis=dict(title="← Passado | Agora (0) | Projecao Futura →", gridcolor="#161B22", zeroline=False, showticklabels=False),
+    yaxis=dict(side="right", title="Escala WDO (Pontos)", gridcolor="#1C2128", tickformat=".0f", tickfont=dict(size=13, color="#FFFFFF")),
+    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0), hovermode="x unified", margin=dict(l=15, r=75, t=55, b=25)
+)
+st.plotly_chart(fig_proj_w, use_container_width=True)
+
+st.write("")
+st.markdown("### 🧭 LEITURA OPERACIONAL DINAMICA — O QUE ESPERAR DO DOLAR (WDO)")
+
+c_w1, c_w2, c_w3 = st.columns(3)
+with c_w1:
+    st.markdown(f"""<div style="background-color:#11161D; border:1px solid #00E676; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#00E676;">▲ CENARIO DE ALTA (Rumo a {cw_pts} pts)</b><br><br>
+    • <b>Resistencia (Call Wall):</b> <b>{cw_pts} pts</b>.<br>
+    • <b>Comportamento:</b> Perto de <b>{cw_pts} pts</b>, tesourarias vendem WDO para travar hedge, gerando defesa e exaustao.<br>
+    • <b>Rompimento:</b> Fechamento acima de <b>{cw_pts} pts</b> acelera rumo ao teto de volatilidade (<b>{teto_wdo} pts</b>).
+    </div>""", unsafe_allow_html=True)
+with c_w2:
+    st.markdown(f"""<div style="background-color:#11161D; border:1px solid #FF1744; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
+    <b style="color:#FF1744;">▼ CENARIO DE BAIXA (Rumo a {pw_pts} pts)</b><br><br>
+    • <b>Suporte (Put Wall):</b> <b>{pw_pts} pts</b>.<br>
+    • <b>Comportamento:</b> Quedas ate <b>{pw_pts} pts</b> encontram recompra passiva dos dealers, favorecendo repiques.<br>
+    • <b>Aceleracao:</b> Perder <b>{pw_pts} pts</b> com fluxo vendedor abre espaco ate <b>{piso_wdo} pts</b>.
+    </div>""", unsafe_allow_html=True)
+with c_w3:
+    st.markdown(f"""<div style="background-color:#11161D; border:1px solid #00E5FF; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
