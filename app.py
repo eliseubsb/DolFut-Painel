@@ -90,6 +90,7 @@ def carregar_dados_wdo(cupom_diff):
             })
         if registros:
             return pd.DataFrame(registros), spot_live_pts, f"B3 Oficial ({data_ref})"
+
     np.random.seed(99)
     registros = []
     for dte in (3, 10, 18, 30):
@@ -131,7 +132,6 @@ def formatar_valor_fin(val_milhoes):
     elif abs(val_reais) >= 1e3:
         return f"{val_reais / 1e3:+.1f}K".replace(".", ",")
     return f"{val_reais:+.0f}"
-
 st.sidebar.header("💵 Filtros Dólar WDO")
 horizontes = st.sidebar.multiselect("Vencimentos:", ("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)", "Longo Prazo (>22 DTE)"), default=("Curto Prazo (0-5 DTE)", "Mensal (6-22 DTE)"))
 cupom = st.sidebar.slider("Diferencial Juros (Selic - Fed %):", 3.0, 12.0, 7.5, 0.25) / 100.0
@@ -145,19 +145,8 @@ with top1:
     wdo_input = st.number_input("Cotacao Atual WDO Futuro (Pts)", min_value=3000.0, max_value=9000.0, value=float(round(wdo_auto, 1)), step=2.5)
 wdo_ref = wdo_input
 
-# Projeta nos strikes de 5 em 5 pontos do WDO (ex: 5770, 5775, 5780, 5785)
 df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 5.0).round(0).astype(int) * 5
 df = df_raw[(df_raw["Horizonte"].isin(horizontes)) & (df_raw["Nivel_WDO"].between(wdo_ref - 80, wdo_ref + 80))]
-
-df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom)
-
-top1, top2, top3 = st.columns((1.1, 1.1, 2.2))
-with top1:
-    wdo_input = st.number_input("Cotacao Atual WDO Futuro (Pts)", min_value=3000.0, max_value=9000.0, value=float(round(wdo_auto, 1)), step=2.5)
-wdo_ref = wdo_input
-
-df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 25.0).round(0).astype(int) * 25
-df = df_raw[(df_raw["Horizonte"].isin(horizontes)) & (df_raw["Nivel_WDO"].between(wdo_ref - 300, wdo_ref + 300))]
 
 if df.empty:
     st.warning("Selecione pelo menos um horizonte na barra lateral.")
@@ -188,7 +177,7 @@ with top2:
 with top3:
     st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (WDO / DOL)</div>
+        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (WDO / DOL • 5 EM 5 PTS)</div>
         <div style="font-size:1.10rem; font-weight:700; color:#F8FAFC; margin-top:8px;">
             Gamma Flip: <span style="color:#00E5FF;">{gf_pts} pts</span> &nbsp;|&nbsp;
             Call Wall: <span style="color:#00E676;">{cw_pts} pts</span> &nbsp;|&nbsp;
@@ -222,7 +211,7 @@ with r2:
     </div>
     """, unsafe_allow_html=True)
 
-st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (WDO)")
+st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (WDO • 5 EM 5 PTS)")
 
 y_vals = [f"{p}" for p in grp.index]
 spot_idx = int(np.abs(grp.index - wdo_ref).argmin())
@@ -230,9 +219,9 @@ spot_txt = f"WDO: {wdo_ref:.1f}"
 
 layout_triplo = dict(
     paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=13),
-    barmode="overlay", showlegend=False, height=540,
+    barmode="overlay", showlegend=False, height=580,
     xaxis=dict(gridcolor="#1C2128", zerolinecolor="#475569", tickfont=dict(size=12, color="#CBD5E1")),
-    yaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=13, color="#FFFFFF")),
+    yaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=12, color="#FFFFFF")),
     margin=dict(l=65, r=15, t=45, b=25)
 )
 
@@ -297,14 +286,14 @@ fig_mom_w.add_hline(y=2.5, line_dash="dot", line_color="#FFD600", annotation_tex
 fig_mom_w.update_layout(
     paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=12),
     barmode="group", height=320, yaxis_title="Vol/OI Ratio",
-    xaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=12, color="#FFFFFF")),
+    xaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=11, color="#FFFFFF")),
     yaxis=dict(gridcolor="#1C2128", tickfont=dict(size=12, color="#CBD5E1")),
     margin=dict(l=15, r=15, t=35, b=20)
 )
 st.plotly_chart(fig_mom_w, use_container_width=True)
 
 st.write("")
-st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (OI • VOL • GEX • DEX + FLUXO)")
+st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (5 EM 5 PTS • OI • VOL • GEX • DEX)")
 
 st.markdown("""
 <div style="background-color:#11161D; border:1px solid #232A34; border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:0.83rem;">
@@ -329,9 +318,9 @@ for nv_w in sorted(df["Nivel_WDO"].unique(), reverse=True):
     ratio_w = (vc + vp) / max(oic + oip, 1)
     dist_w = abs((nv_w / wdo_ref) - 1.0) * 100.0
 
-    if ratio_w > 0.95 and dist_w <= 1.2 and vc > vp:
+    if ratio_w > 0.95 and dist_w <= 0.8 and vc > vp:
         st_w = "🟢 Abertura Call (Alta)"
-    elif ratio_w > 0.95 and dist_w <= 1.2 and vp >= vc:
+    elif ratio_w > 0.95 and dist_w <= 0.8 and vp >= vc:
         st_w = "🔴 Abertura Put (Queda)"
     elif ratio_w <= 0.45:
         st_w = "🔵 Muro Passivo (Defesa)"
@@ -354,7 +343,7 @@ st.dataframe(
         "Net_GEX": "R$ {:+.2f} M", "GEX_Acumulado": "R$ {:+.2f} M",
         "Net_DEX": "R$ {:+.2f} M", "IV_%": "{:.1f}%"
     }),
-    use_container_width=True, hide_index=True, height=440
+    use_container_width=True, hide_index=True, height=460
 )
 
 st.write("")
@@ -420,7 +409,7 @@ with c_w3:
     <b style="color:#00E5FF;">⚡ GAMMA FLIP & JANELAS PTAX</b><br><br>
     • <b>Gamma Flip ({gf_pts} pts):</b> Acima dele o dolar lateraliza; abaixo dele a volatilidade expande.<br>
     • <b>Range Esperado IV:</b> Entre <b>{piso_wdo} e {teto_wdo} pts</b>.<br>
-    • <b>Atencao nas PTAX (10h, 11h, 12h, 13h):</b> Horarios de maior briga nos strikes redondos.
+    • <b>Atencao nas PTAX (10h, 11h, 12h, 13h):</b> Horarios de maior briga nos strikes de 5 em 5 pts.
     </div>""", unsafe_allow_html=True)
 
 st.write("")
@@ -453,52 +442,46 @@ def gerar_ntsl_wdo(simplificado=False):
             elif nv == pw_pts:
                 tag, cor = "PISO FORTE (Suporte)", "clRed"
             elif nv == gf_pts:
-                tag, cor = "PONTO DE VIRADA", "clAqua"
-            elif gv >= 0:
-                tag, cor = "FREIO (Travado)", "clFuchsia"
-            else:
-                tag, cor = "ACELERADOR (Volatil)", "clYellow"
-            dir_txt = "COMPRA" if dv >= 0 else "VENDA"
-            rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
-        else:
-            if nv == cw_pts:
-                tag, cor = "CALL WALL", "clLime"
-            elif nv == pw_pts:
-                tag, cor = "PUT WALL", "clRed"
-            elif nv == gf_pts:
-                tag, cor = "GAMMA FLIP", "clAqua"
-            elif gv >= 0:
-                tag, cor = "LONG GEX (+)", "clFuchsia"
-            else:
-                tag, cor = "SHORT GEX (-)", "clYellow"
-            rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
-
-        linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
-
-    return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
+tag, cor = "PONTO DE VIRADA", "clAqua"
+elif gv >= 0:
+tag, cor = "FREIO (Travado)", "clFuchsia"
+else:
+tag, cor = "ACELERADOR (Volatil)", "clYellow"
+dir_txt = "COMPRA" if dv >= 0 else "VENDA"
+rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
+else:
+if nv == cw_pts:
+tag, cor = "CALL WALL", "clLime"
+elif nv == pw_pts:
+tag, cor = "PUT WALL", "clRed"
+elif nv == gf_pts:
+tag, cor = "GAMMA FLIP", "clAqua"
+elif gv >= 0:
+tag, cor = "LONG GEX (+)", "clFuchsia"
+else:
+tag, cor = "SHORT GEX (-)", "clYellow"
+rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
+linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
+return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
 var
-  linesDrawn : boolean;
-
+linesDrawn : boolean;
 begin
-  Plot({spot_int}.0);
-  SetPlotColor(1, clAqua);
-  SetPlotWidth(1, 2);
-
-  if (not linesDrawn) then
-  begin
+Plot({spot_int}.0);
+SetPlotColor(1, clAqua);
+SetPlotWidth(1, 2);
+if (not linesDrawn) then
+begin
 {linhas}    linesDrawn := true;
-  end;
+end;
 end;"""
-
 ntsl_tec = gerar_ntsl_wdo(simplificado=False)
 ntsl_sim = gerar_ntsl_wdo(simplificado=True)
-
 g1, g2 = st.columns(2)
 with g1:
-    st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
-    st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
-    st.code(ntsl_tec, language="text")
+st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
+st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
+st.code(ntsl_tec, language="text")
 with g2:
-    st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
-    st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
-    st.code(ntsl_sim, language="text")
+st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
+st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
+st.code(ntsl_sim, language="text")
