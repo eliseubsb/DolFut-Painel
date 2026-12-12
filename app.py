@@ -58,7 +58,6 @@ def buscar_dolar_ao_vivo():
     except Exception:
         pass
     return 5785.0
-
 def carregar_dados_wdo(cupom_diff):
     spot_live_pts = buscar_dolar_ao_vivo()
     if os.path.exists("cadeia_wdo_b3.parquet"):
@@ -145,7 +144,6 @@ with top1:
     wdo_input = st.number_input("Cotacao Atual WDO Futuro (Pts)", min_value=3000.0, max_value=9000.0, value=float(round(wdo_auto, 1)), step=2.5)
 wdo_ref = wdo_input
 
-# Fixa exatamente os 9 niveis reais acima + 9 niveis reais abaixo (de 5 em 5 pontos)
 df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 5.0).round(0).astype(int) * 5
 df_horiz = df_raw[df_raw["Horizonte"].isin(horizontes)].copy()
 
@@ -396,32 +394,6 @@ fig_proj_w.update_layout(
 st.plotly_chart(fig_proj_w, use_container_width=True)
 
 st.write("")
-st.markdown("### 🧭 LEITURA OPERACIONAL DINAMICA — O QUE ESPERAR DO DOLAR (WDO)")
-
-c_w1, c_w2, c_w3 = st.columns(3)
-with c_w1:
-    st.markdown(f"""<div style="background-color:#11161D; border:1px solid #00E676; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
-    <b style="color:#00E676;">▲ CENARIO DE ALTA (Rumo a {cw_pts} pts)</b><br><br>
-    • <b>Resistencia (Call Wall):</b> <b>{cw_pts} pts</b>.<br>
-    • <b>Comportamento:</b> Perto de <b>{cw_pts} pts</b>, tesourarias vendem WDO para travar hedge, gerando defesa e exaustao.<br>
-    • <b>Rompimento:</b> Fechamento acima de <b>{cw_pts} pts</b> acelera rumo ao teto de volatilidade (<b>{teto_wdo} pts</b>).
-    </div>""", unsafe_allow_html=True)
-with c_w2:
-    st.markdown(f"""<div style="background-color:#11161D; border:1px solid #FF1744; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
-    <b style="color:#FF1744;">▼ CENARIO DE BAIXA (Rumo a {pw_pts} pts)</b><br><br>
-    • <b>Suporte (Put Wall):</b> <b>{pw_pts} pts</b>.<br>
-    • <b>Comportamento:</b> Quedas ate <b>{pw_pts} pts</b> encontram recompra passiva dos dealers, favorecendo repiques.<br>
-    • <b>Aceleracao:</b> Perder <b>{pw_pts} pts</b> com fluxo vendedor abre espaco ate <b>{piso_wdo} pts</b>.
-    </div>""", unsafe_allow_html=True)
-with c_w3:
-    st.markdown(f"""<div style="background-color:#11161D; border:1px solid #00E5FF; border-radius:8px; padding:12px; font-size:0.82rem; height:100%;">
-    <b style="color:#00E5FF;">⚡ GAMMA FLIP & JANELAS PTAX</b><br><br>
-    • <b>Gamma Flip ({gf_pts} pts):</b> Acima dele o dolar lateraliza; abaixo dele a volatilidade expande.<br>
-    • <b>Range Esperado IV:</b> Entre <b>{piso_wdo} e {teto_wdo} pts</b>.<br>
-    • <b>Atencao nas PTAX (10h, 11h, 12h, 13h):</b> Horarios de maior briga nos strikes de 5 em 5 pts.
-    </div>""", unsafe_allow_html=True)
-
-st.write("")
 st.markdown("### 📟 GERADORES PARA O PROFIT PRO — WDO / DOL (TECNICO + SIMPLIFICADO)")
 
 df_exp = grp.reset_index().copy()
@@ -453,44 +425,50 @@ def gerar_ntsl_wdo(simplificado=False):
             elif nv == gf_pts:
                 tag, cor = "PONTO DE VIRADA", "clAqua"
             elif gv >= 0:
-tag, cor = "FREIO (Travado)", "clFuchsia"
-else:
-tag, cor = "ACELERADOR (Volatil)", "clYellow"
-dir_txt = "COMPRA" if dv >= 0 else "VENDA"
-rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
-else:
-if nv == cw_pts:
-tag, cor = "CALL WALL", "clLime"
-elif nv == pw_pts:
-tag, cor = "PUT WALL", "clRed"
-elif nv == gf_pts:
-tag, cor = "GAMMA FLIP", "clAqua"
-elif gv >= 0:
-tag, cor = "LONG GEX (+)", "clFuchsia"
-else:
-tag, cor = "SHORT GEX (-)", "clYellow"
-rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
-linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
-return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
+                tag, cor = "FREIO (Travado)", "clFuchsia"
+            else:
+                tag, cor = "ACELERADOR (Volatil)", "clYellow"
+            dir_txt = "COMPRA" if dv >= 0 else "VENDA"
+            rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
+        else:
+            if nv == cw_pts:
+                tag, cor = "CALL WALL", "clLime"
+            elif nv == pw_pts:
+                tag, cor = "PUT WALL", "clRed"
+            elif nv == gf_pts:
+                tag, cor = "GAMMA FLIP", "clAqua"
+            elif gv >= 0:
+                tag, cor = "LONG GEX (+)", "clFuchsia"
+            else:
+                tag, cor = "SHORT GEX (-)", "clYellow"
+            rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
+
+        linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
+
+    return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
 var
-linesDrawn : boolean;
+  linesDrawn : boolean;
+
 begin
-Plot({spot_int}.0);
-SetPlotColor(1, clAqua);
-SetPlotWidth(1, 2);
-if (not linesDrawn) then
-begin
+  Plot({spot_int}.0);
+  SetPlotColor(1, clAqua);
+  SetPlotWidth(1, 2);
+
+  if (not linesDrawn) then
+  begin
 {linhas}    linesDrawn := true;
-end;
+  end;
 end;"""
+
 ntsl_tec = gerar_ntsl_wdo(simplificado=False)
 ntsl_sim = gerar_ntsl_wdo(simplificado=True)
+
 g1, g2 = st.columns(2)
 with g1:
-st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
-st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
-st.code(ntsl_tec, language="text")
+    st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
+    st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
+    st.code(ntsl_tec, language="text")
 with g2:
-st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
-st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
-st.code(ntsl_sim, language="text")
+    st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
+    st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
+    st.code(ntsl_sim, language="text")
