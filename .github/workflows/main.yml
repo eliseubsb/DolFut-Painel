@@ -1,0 +1,27 @@
+name: Atualizar Dados Dolar WDO B3
+
+on:
+  schedule:
+    - cron: '30 23 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas numpy requests pyarrow yfinance
+      - run: python fetcher_wdo.py
+      - run: |
+          if [ -f "cadeia_wdo_b3.parquet" ]; then
+            git config --local user.email "bot@github.com"
+            git config --local user.name "Robo WDO"
+            git add cadeia_wdo_b3.parquet
+            git commit -m "Atualizacao diaria WDO" || exit 0
+            git push origin HEAD
+          fi
