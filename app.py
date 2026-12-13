@@ -1,6 +1,7 @@
 import os
 import io
 import zipfile
+import requests
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -51,8 +52,19 @@ def calcular_gregas_wdo(premio_pts, S_pts, K_pts, T, r_diff, tipo, iv_fb=0.145):
     vanna = -pdf_d1 * (d2 / iv)
     return iv, delta, gamma, vanna
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=180)
 def buscar_dolar_ao_vivo():
+    token_brapi = st.secrets.get("BRAPI_TOKEN", "").strip()
+    if token_brapi:
+        try:
+            url_usd = "/".join(["https://brapi.dev", "api", "v2", "currency"])
+            r = requests.get(f"{url_usd}?currency=USD-BRL&token={token_brapi}", timeout=5)
+            if r.status_code == 200:
+                cur = r.json().get("currency", [])
+                if cur and float(cur[0].get("bidPrice") or 0) > 3.0:
+                    return round(float(cur[0]["bidPrice"]) * 1000.0, 1)
+        except Exception:
+            pass
     try:
         hist = yf.Ticker("USDBRL=X").history(period="1d")
         if not hist.empty and float(hist["Close"].iloc[-1]) > 3.0:
