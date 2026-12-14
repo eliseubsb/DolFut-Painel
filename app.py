@@ -1,10 +1,12 @@
 import os
 import io
+import re
 import zipfile
 import requests
 import streamlit as st
 import pandas as pd
 import numpy as np
+from pypdf import PdfReader
 from scipy.stats import norm
 from scipy.optimize import brentq
 import plotly.graph_objects as go
@@ -52,6 +54,19 @@ def calcular_gregas_wdo(premio_pts, S_pts, K_pts, T, r_diff, tipo, iv_fb=0.145):
     vanna = -pdf_d1 * (d2 / iv)
     return iv, delta, gamma, vanna
 
+def inferir_tipo_b3(ticker, col_tipo=""):
+    t = str(col_tipo).upper().strip()
+    if "CALL" in t or t == "C" or t == "070":
+        return "Call"
+    if "PUT" in t or t == "P" or t == "080":
+        return "Put"
+    tk_clean = str(ticker).upper().strip()
+    if len(tk_clean) >= 4 and tk_clean[3] in "ABCDEFGHIJKL":
+        return "Call"
+    if len(tk_clean) >= 4 and tk_clean[3] in "MNOPQRSTUVWX":
+        return "Put"
+    return "Call"
+
 @st.cache_data(ttl=180)
 def buscar_dolar_ao_vivo():
     token_brapi = st.secrets.get("BRAPI_TOKEN", "").strip()
@@ -80,107 +95,146 @@ def formatar_valor_fin(val_milhoes):
     elif abs(val_reais) >= 1e3:
         return f"{val_reais / 1e3:+.1f}K".replace(".", ",")
     return f"{val_reais:+.0f}"
-def processar_zip_b3_wdo(arquivo_zip, spot_live_pts, cupom_diff):
+def processar_arquivo_b3_wdo(arquivo_up, spot_live_pts, cupom_diff):
     registros = list()
-    with zipfile.ZipFile(io.BytesIO(arquivo_zip.read())) as z:
-        nome_txt = [f for f in z.namelist() if f.upper().endswith(".TXT")][0]
-        linhas = z.open(nome_txt).read().decode("latin1").splitlines()
-
-    data_arq = "B3"
+    nome_arq = arquivo_up.name.upper()
     hoje = pd.Timestamp.today().normalize()
+    data_arq = hoje.strftime("%d/%m/%Y")
 
-    for linha in linhas:
-        if linha.startswith("00"):
-            data_arq = f"{linha[23:31]}"
-        if not linha.startswith("01"):
-            continue
-        ticker = linha[12:24].strip()
-        tp_merc = linha[24:27].strip()
-        if tp_merc in ("070", "080") and ticker.startswith("DOL"):
-            premio_pts = int(linha[108:121]) / 100.0
-            vol_contratos = int(linha[152:170])
-            strike_pts = int(linha[188:201]) / 100.0
-            vencimento = pd.to_datetime(linha[202:210].strip(), format="%Y%m%d")
+    def adicionar_reg(tipo, venc_dt, strike_pts, premio_pts, vol_contratos):
+        if strike_pts < 3000:
+            return
+        dte = max(int(np.busday_count(hoje.date(), venc_dt.date())), 1)
+        T = dte / 252.0
+        horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
+        dist_pct = ((strike_pts / spot_live_pts) - 1.0) * 100.0
+        if abs(dist_pct) > 8.5:
+            return
+        qtd_ef = max(vol_contratos, 1)
+        iv, delta, gamma, vanna = calcular_gregas_wdo(max(premio_pts, 0.5), spot_live_pts, strike_pts, T, cupom_diff, tipo)
+        sinal = 1 if tipo == "Call" else -1
+        fator_g = gamma * (spot_live_pts ** 2) * 0.01 * 10.0 / 1e6
+        fator_d = delta * spot_live_pts * 10.0 / 1e6
+        fator_v = vanna * spot_live_pts * 0.01 * 10.0 / 1e6
 
-            if vol_contratos <= 0 or strike_pts < 3000:
+        registros.append({
+            "Tipo": tipo, "DTE": dte, "Horizonte": horizonte,
+            "Dist_%": dist_pct, "OI": qtd_ef, "Vol": vol_contratos, "IV_%": iv * 100.0,
+            "DEX_OI": qtd_ef * fator_d, "DEX_Vol": vol_contratos * fator_d,
+            "GEX_OI": sinal * qtd_ef * fator_g, "GEX_Vol": sinal * vol_contratos * fator_g,
+            "Vanna_OI": qtd_ef * fator_v, "Vanna_Vol": vol_contratos * fator_v
+        })
+
+    if nome_arq.endswith(".ZIP"):
+        with zipfile.ZipFile(io.BytesIO(arquivo_up.read())) as z:
+            nome_txt = [f for f in z.namelist() if f.upper().endswith(".TXT")][0]
+            linhas = z.open(nome_txt).read().decode("latin1").splitlines()
+
+        for linha in linhas:
+            if linha.startswith("00"):
+                raw_dt = linha[23:31]
+                data_arq = f"{raw_dt[6:8]}/{raw_dt[4:6]}/{raw_dt[0:4]}"
+            if not linha.startswith("01"):
                 continue
+            ticker = linha[12:24].strip()
+            tp_merc = linha[24:27].strip()
+            if tp_merc in ("070", "080") and ticker.startswith("DOL"):
+                premio_pts = int(linha[108:121]) / 100.0
+                vol_contratos = int(linha[152:170])
+                strike_pts = int(linha[188:201]) / 100.0
+                vencimento = pd.to_datetime(linha[202:210].strip(), format="%Y%m%d")
+                adicionar_reg("Call" if tp_merc == "070" else "Put", vencimento, strike_pts, premio_pts, vol_contratos)
+        fonte_label = f"B3 Oficial ZIP ({data_arq})"
 
-            dte = max(int(np.busday_count(hoje.date(), vencimento.date())), 1)
-            T = dte / 252.0
-            horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
-            dist_pct = ((strike_pts / spot_live_pts) - 1.0) * 100.0
-            if abs(dist_pct) > 8.0:
+    elif nome_arq.endswith(".CSV"):
+        texto_csv = arquivo_up.read().decode("latin1", errors="ignore")
+        sep_csv = ";" if texto_csv.count(";") >= texto_csv.count(",") else ","
+        linhas_csv = texto_csv.splitlines()
+        skip_rows = 0
+        for idx_l, l_txt in enumerate(linhas_csv[:15]):
+            l_up = l_txt.upper()
+            if ("TICKER" in l_up or "CODIGO" in l_up or "INSTRUMENTO" in l_up or "MERCADORIA" in l_up) and ("STRIKE" in l_up or "EXERCICIO" in l_up):
+                skip_rows = idx_l
+                break
+        df_csv = pd.read_csv(io.StringIO(texto_csv), sep=sep_csv, skiprows=skip_rows, decimal=",")
+        df_csv.columns = [str(c).strip().upper() for c in df_csv.columns]
+
+        col_tk = next((c for c in df_csv.columns if any(k in c for k in ("TICKER", "CODIGO", "INSTRUMENTO", "PAPEL", "SERIE"))), None)
+        col_st = next((c for c in df_csv.columns if any(k in c for k in ("STRIKE", "EXERCICIO"))), None)
+        col_tp = next((c for c in df_csv.columns if any(k in c for k in ("TIPO", "OPCAO", "SIDE"))), "")
+        col_oi = next((c for c in df_csv.columns if any(k in c for k in ("ABERTO", "OPEN", "CONTRATOS", "QUANTIDADE", "VOLUME", "OI"))), None)
+        col_pr = next((c for c in df_csv.columns if any(k in c for k in ("FECHAMENTO", "ULTIMO", "PREMIO", "AJUSTE", "PRECO"))), None)
+        col_vc = next((c for c in df_csv.columns if any(k in c for k in ("VENCIMENTO", "EXPIRACAO", "DATA_VENC"))), None)
+
+        if col_tk and col_st:
+            for _, row in df_csv.iterrows():
+                tk = str(row[col_tk]).strip().upper()
+                if not tk.startswith("DOL"):
+                    continue
+                try:
+                    strike_pts = float(str(row[col_st]).replace(".", "").replace(",", ".")) if "," in str(row[col_st]) else float(row[col_st])
+                except Exception:
+                    continue
+                vol = 10
+                if col_oi and pd.notna(row[col_oi]):
+                    try:
+                        vol = int(float(str(row[col_oi]).replace(".", "").replace(",", ".")))
+                    except Exception:
+                        vol = 10
+                premio = 1.0
+                if col_pr and pd.notna(row[col_pr]):
+                    try:
+                        premio = max(float(str(row[col_pr]).replace(".", "").replace(",", ".")), 0.5)
+                    except Exception:
+                        premio = 1.0
+                venc_dt = hoje + pd.Timedelta(days=12)
+                if col_vc and pd.notna(row[col_vc]):
+                    try:
+                        venc_dt = pd.to_datetime(str(row[col_vc]).strip(), dayfirst=True)
+                    except Exception:
+                        pass
+                adicionar_reg(inferir_tipo_b3(tk, row[col_tp] if col_tp else ""), venc_dt, strike_pts, premio, vol)
+        fonte_label = f"B3 Oficial CSV ({data_arq})"
+
+    elif nome_arq.endswith(".PDF"):
+        reader = PdfReader(io.BytesIO(arquivo_up.read()))
+        texto_pdf = "\n".join(page.extract_text() or "" for page in reader.pages)
+        padrao_opt = re.compile(r"\b(DOL[A-X]\d{1,4})\b[^\n]*?(\d{4}[.,]\d{2})[^\n]*?(\d[\d.]*)")
+        for match in padrao_opt.finditer(texto_pdf.upper()):
+            tk = match.group(1)
+            try:
+                strike_pts = float(match.group(2).replace(".", "").replace(",", ".")) if "," in match.group(2) else float(match.group(2))
+                vol = int(match.group(3).replace(".", ""))
+            except Exception:
                 continue
+            adicionar_reg(inferir_tipo_b3(tk), hoje + pd.Timedelta(days=12), strike_pts, 1.0, vol)
+        fonte_label = f"B3 Boletim PDF ({data_arq})"
+    else:
+        fonte_label = "B3"
 
-            tipo = "Call" if tp_merc == "070" else "Put"
-            iv, delta, gamma, vanna = calcular_gregas_wdo(max(premio_pts, 0.5), spot_live_pts, strike_pts, T, cupom_diff, tipo)
-            sinal = 1 if tipo == "Call" else -1
-            fator_g = gamma * (spot_live_pts ** 2) * 0.01 * 10.0 / 1e6
-            fator_d = delta * spot_live_pts * 10.0 / 1e6
-            fator_v = vanna * spot_live_pts * 0.01 * 10.0 / 1e6
-
-            registros.append({
-                "Tipo": tipo, "DTE": dte, "Horizonte": horizonte,
-                "Dist_%": dist_pct, "OI": vol_contratos, "Vol": vol_contratos, "IV_%": iv * 100.0,
-                "DEX_OI": vol_contratos * fator_d, "DEX_Vol": vol_contratos * fator_d,
-                "GEX_OI": sinal * vol_contratos * fator_g, "GEX_Vol": sinal * vol_contratos * fator_g,
-                "Vanna_OI": vol_contratos * fator_v, "Vanna_Vol": vol_contratos * fator_v
-            })
-
-    return pd.DataFrame(registros), spot_live_pts, f"B3 Oficial ZIP ({data_arq})"
+    return pd.DataFrame(registros), spot_live_pts, fonte_label
 
 def carregar_dados_wdo(cupom_diff, arquivo_upload=None):
     spot_live_pts = buscar_dolar_ao_vivo()
     if arquivo_upload is not None:
-        df_up, w_up, txt_up = processar_zip_b3_wdo(arquivo_upload, spot_live_pts, cupom_diff)
+        df_up, w_up, txt_up = processar_arquivo_b3_wdo(arquivo_upload, spot_live_pts, cupom_diff)
         if not df_up.empty:
             return df_up, w_up, txt_up
 
-    if os.path.exists("cadeia_wdo_b3.parquet"):
-        df_b3 = pd.read_parquet("cadeia_wdo_b3.parquet")
-        data_ref = df_b3["Data_Ref"].iloc[0] if "Data_Ref" in df_b3.columns else "B3"
-        hoje = pd.Timestamp.today().normalize()
-        registros = []
-        for _, row in df_b3.iterrows():
-            dte = max(int(np.busday_count(hoje.date(), pd.to_datetime(row["Vencimento"]).date())), 1)
-            T = dte / 252.0
-            horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
-            strike_pts = float(row["Strike_Pts"])
-            dist_pct = ((strike_pts / float(row["Spot_Pts"])) - 1.0) * 100.0
-            if abs(dist_pct) > 7.0:
-                continue
-            iv, delta, gamma, vanna = calcular_gregas_wdo(float(row["Premio_Pts"]), float(row["Spot_Pts"]), strike_pts, T, cupom_diff, row["Tipo"])
-            oi = int(row["OI_Contratos"])
-            vol_dia = int(row.get("Volume_Dia", max(int(oi * 0.4), 1)))
-            sinal = 1 if row["Tipo"] == "Call" else -1
-            fator_g = gamma * (spot_live_pts ** 2) * 0.01 * 10.0 / 1e6
-            fator_d = delta * spot_live_pts * 10.0 / 1e6
-            fator_v = vanna * spot_live_pts * 0.01 * 10.0 / 1e6
-            registros.append({
-                "Tipo": row["Tipo"], "DTE": dte, "Horizonte": horizonte,
-                "Dist_%": dist_pct, "OI": oi, "Vol": vol_dia, "IV_%": iv * 100.0,
-                "DEX_OI": oi * fator_d, "DEX_Vol": vol_dia * fator_d,
-                "GEX_OI": sinal * oi * fator_g, "GEX_Vol": sinal * vol_dia * fator_g,
-                "Vanna_OI": oi * fator_v, "Vanna_Vol": vol_dia * fator_v
-            })
-        if registros:
-            return pd.DataFrame(registros), spot_live_pts, f"B3 Oficial ({data_ref})"
-
     np.random.seed(99)
     registros = []
+    passo_8pct = int(round(spot_live_pts * 0.08 / 10.0)) * 10
     for dte in (3, 10, 18, 30):
         T = dte / 252.0
         horizonte = "Curto Prazo (0-5 DTE)" if dte <= 5 else ("Mensal (6-22 DTE)" if dte <= 22 else "Longo Prazo (>22 DTE)")
-        for diff_pts in range(-220, 230, 10):
+        for diff_pts in range(-passo_8pct, passo_8pct + 10, 10):
             m = diff_pts / spot_live_pts
             iv = np.clip(0.145 + 0.45 * m + 1.2 * (m ** 2), 0.08, 0.45)
             strike_sim = round((spot_live_pts + diff_pts) / 10.0) * 10.0
             mult_redondo = 1.65 if (strike_sim % 50 == 0) else (1.35 if (strike_sim % 25 == 0) else 1.0)
             liq = np.exp(-380 * (m ** 2)) * 2200 * mult_redondo
             for tipo, mult in (("Call", 1.3 if m >= 0 else 0.55), ("Put", 1.2 if m <= 0 else 0.55)):
-                oi = int(np.random.poisson(liq * mult))
-                if oi == 0:
-                    continue
+                oi = max(int(np.random.poisson(liq * mult)), 10)
                 vol_dia = int(oi * np.random.uniform(0.25, 1.4))
                 d1 = (np.log(spot_live_pts / strike_sim) + (cupom_diff + 0.5 * iv ** 2) * T) / (iv * np.sqrt(T))
                 d2 = d1 - iv * np.sqrt(T)
@@ -205,8 +259,8 @@ cupom = st.sidebar.slider("Diferencial Juros (Selic - Fed %):", 3.0, 12.0, 7.5, 
 if st.sidebar.button("Atualizar Dolar"):
     st.cache_data.clear()
 
-with st.expander("📂 Subir Arquivo Oficial da B3 (COTAHIST_D...ZIP) — Opcoes Reais de Dolar DOL/WDO", expanded=False):
-    arq_b3_zip = st.file_uploader("Arraste ou selecione o arquivo .ZIP baixado do site da B3:", type=["zip"], key="up_b3_wdo_topo")
+with st.expander("📂 Subir Arquivo Oficial da B3 (.ZIP COTAHIST, .CSV ou .PDF Boletim) — Opcoes DOL/WDO", expanded=False):
+    arq_b3_zip = st.file_uploader("Selecione o .ZIP (COTAHIST), .CSV ou .PDF (Boletim B3):", type=["zip", "csv", "pdf"], key="up_b3_wdo_topo")
 
 df_raw, wdo_auto, fonte_txt = carregar_dados_wdo(cupom, arq_b3_zip)
 
@@ -217,14 +271,7 @@ wdo_ref = wdo_input
 
 df_raw["Nivel_WDO"] = ((wdo_ref * (1 + df_raw["Dist_%"] / 100.0)) / 10.0).round(0).astype(int) * 10
 df_horiz = df_raw[df_raw["Horizonte"].isin(horizontes)].copy()
-
-niveis_unicos = sorted(df_horiz["Nivel_WDO"].unique())
-spot_10 = int(round(wdo_ref / 10.0)) * 10
-niveis_acima = [n for n in niveis_unicos if n > spot_10][:19]
-niveis_abaixo = [n for n in niveis_unicos if n < spot_10][-19:]
-niveis_alvo = set(niveis_acima + niveis_abaixo + ([spot_10] if spot_10 in niveis_unicos else []))
-
-df = df_horiz[df_horiz["Nivel_WDO"].isin(niveis_alvo)]
+df = df_horiz[df_horiz["Nivel_WDO"].between(wdo_ref * 0.92, wdo_ref * 1.08)]
 
 if df.empty:
     st.warning("Selecione pelo menos um horizonte na barra lateral.")
@@ -255,7 +302,7 @@ with top2:
 with top3:
     st.markdown(f"""
     <div class="kpi-card">
-        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)</div>
+        <div class="kpi-title">NIVEIS INSTITUCIONAIS DOLAR (±8% • 10 EM 10 PTS)</div>
         <div style="font-size:1.10rem; font-weight:700; color:#F8FAFC; margin-top:8px;">
             Gamma Flip: <span style="color:#00E5FF;">{gf_pts} pts</span> &nbsp;|&nbsp;
             Call Wall: <span style="color:#00E676;">{cw_pts} pts</span> &nbsp;|&nbsp;
@@ -288,7 +335,7 @@ with r2:
         <span class="kpi-pill {pill_d}">DEX liquido: R$ {net_dex:,.1f} M</span>
     </div>
     """, unsafe_allow_html=True)
-st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)")
+st.markdown("### 🎯 MAPA DE PRESSAO TRIPLA — DOLAR FUTURO (±8% ACIMA E ABAIXO DO SPOT • 10 EM 10 PTS)")
 
 y_vals = [f"{p}" for p in grp.index]
 spot_idx = int(np.abs(grp.index - wdo_ref).argmin())
@@ -308,7 +355,7 @@ def montar_anotacoes_wdo(col_vol, col_oi, max_eixo):
             x=offset_x, y=idx_y, text=texto,
             xanchor="left" if lado_pos else "right",
             yanchor="middle", showarrow=False,
-            font=dict(size=12, color="#FFFFFF")
+            font=dict(size=11, color="#FFFFFF")
         ))
     return anotacoes
 
@@ -318,8 +365,8 @@ max_v = max(grp["Vanna_OI"].abs().max(), grp["Vanna_Vol"].abs().max(), 0.5) * 2.
 
 layout_base = dict(
     paper_bgcolor="#090C10", plot_bgcolor="#0D1117", font=dict(color="#F8FAFC", size=12),
-    barmode="overlay", showlegend=False, height=920,
-    yaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=11, color="#FFFFFF")),
+    barmode="overlay", showlegend=False, height=1150,
+    yaxis=dict(gridcolor="#1C2128", type="category", tickfont=dict(size=10, color="#FFFFFF")),
     margin=dict(l=55, r=20, t=45, b=25)
 )
 
@@ -392,7 +439,7 @@ fig_mom_w.update_layout(
 st.plotly_chart(fig_mom_w, use_container_width=True)
 
 st.write("")
-st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (19 ACIMA + 19 ABAIXO • 10 EM 10 PTS)")
+st.markdown("### 🏦 MATRIZ ACUMULADA POR NIVEL DO WDO (±8% DO FECHAMENTO • 10 EM 10 PTS)")
 
 linhas_wdo_tab = list()
 for nv_w in sorted(df["Nivel_WDO"].unique(), reverse=True):
@@ -468,24 +515,33 @@ st.markdown(f"""
 </table>
 </div>
 """, unsafe_allow_html=True)
-
 st.write("")
-st.markdown("### 📟 GERADORES PARA O PROFIT PRO — WDO / DOL (TECNICO + SIMPLIFICADO)")
+st.markdown("### 📟 GERADORES PROFIT PRO — WDO / DOL (±8% DO FECHAMENTO)")
+st.caption("Cada gerador traz toda a grade de ±8% ja com o parametro 'Abertura_Pregao(0)' editavel direto no grafico do Profit.")
 
 df_exp = grp.reset_index().copy()
 df_exp["Vol_Pos"] = df[df["Tipo"] == "Call"].groupby("Nivel_WDO")["Vol"].sum().reindex(df_exp["Nivel_WDO"]).fillna(0).values
 df_exp["Vol_Neg"] = -df[df["Tipo"] == "Put"].groupby("Nivel_WDO")["Vol"].sum().reindex(df_exp["Nivel_WDO"]).fillna(0).values
 df_exp["Forca"] = df_exp["GEX_OI"].abs() * 10 + df_exp["DEX_OI"].abs() + (df_exp["Vol_Pos"] + df_exp["Vol_Neg"].abs()) / 50000.0
 
+def filtrar_dist_wdo(sub_df, min_dist=15):
+    sel, ult = [], None
+    for _, r in sub_df.iterrows():
+        nv = int(r["Nivel_WDO"])
+        if ult is None or abs(nv - ult) >= min_dist:
+            sel.append(r)
+            ult = nv
+    return pd.DataFrame(sel)
+
 spot_int = int(round(wdo_ref))
-acima_9 = df_exp[df_exp["Nivel_WDO"] > spot_int].sort_values("Nivel_WDO", ascending=True).head(9)
-abaixo_9 = df_exp[df_exp["Nivel_WDO"] < spot_int].sort_values("Nivel_WDO", ascending=False).head(9)
-grade_18 = pd.concat([acima_9, abaixo_9]).sort_values("Nivel_WDO", ascending=False)
-max_f = max(grade_18["Forca"].max(), 0.001) if not grade_18.empty else 1.0
+acima_all = filtrar_dist_wdo(df_exp[df_exp["Nivel_WDO"] > spot_int].sort_values(["Nivel_WDO", "Forca"], ascending=[True, False]), min_dist=15)
+abaixo_all = filtrar_dist_wdo(df_exp[df_exp["Nivel_WDO"] < spot_int].sort_values(["Nivel_WDO", "Forca"], ascending=[False, False]), min_dist=15)
+grade_8 = pd.concat([acima_all, abaixo_all]).sort_values("Nivel_WDO", ascending=False)
+max_f = max(grade_8["Forca"].max(), 0.001) if not grade_8.empty else 1.0
 
 def gerar_ntsl_wdo(simplificado=False):
     linhas = ""
-    for _, r in grade_18.iterrows():
+    for _, r in grade_8.iterrows():
         nv = int(r["Nivel_WDO"])
         gv, dv = float(r["GEX_OI"]), float(r["DEX_OI"])
         vpc, vnc = int(round(r["Vol_Pos"] / 1000.0)), int(round(abs(r["Vol_Neg"]) / 1000.0))
@@ -494,11 +550,11 @@ def gerar_ntsl_wdo(simplificado=False):
         g_txt, d_txt = formatar_valor_fin(gv), formatar_valor_fin(dv)
 
         if simplificado:
-            if nv == cw_pts:
+            if abs(nv - cw_pts) <= 10:
                 tag, cor = "TETO FORTE (Rejeicao)", "clLime"
-            elif nv == pw_pts:
+            elif abs(nv - pw_pts) <= 10:
                 tag, cor = "PISO FORTE (Suporte)", "clRed"
-            elif nv == gf_pts:
+            elif abs(nv - gf_pts) <= 10:
                 tag, cor = "PONTO DE VIRADA", "clAqua"
             elif gv >= 0:
                 tag, cor = "FREIO (Travado)", "clFuchsia"
@@ -507,11 +563,11 @@ def gerar_ntsl_wdo(simplificado=False):
             dir_txt = "COMPRA" if dv >= 0 else "VENDA"
             rot = f"{tag} | Forca: {g_txt} | Pressao: {dir_txt} | {vpc}k Compra x {vnc}k Venda"
         else:
-            if nv == cw_pts:
+            if abs(nv - cw_pts) <= 10:
                 tag, cor = "CALL WALL", "clLime"
-            elif nv == pw_pts:
+            elif abs(nv - pw_pts) <= 10:
                 tag, cor = "PUT WALL", "clRed"
-            elif nv == gf_pts:
+            elif abs(nv - gf_pts) <= 10:
                 tag, cor = "GAMMA FLIP", "clAqua"
             elif gv >= 0:
                 tag, cor = "LONG GEX (+)", "clFuchsia"
@@ -519,14 +575,26 @@ def gerar_ntsl_wdo(simplificado=False):
                 tag, cor = "SHORT GEX (-)", "clYellow"
             rot = f"{tag} | GEX: {g_txt} | DEX: {d_txt} | Vol: +{vpc}k / -{vnc}k"
 
-        linhas += f'    HorizontalLineCustom({nv}.0, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
+        linhas += f'    HorizontalLineCustom(Round(({nv}.0 * Fator) * 2) / 2, {cor}, {esp}, {est}, "{rot}", 8, tpTopRight, 0, 0, 0, 900, 1900);\n'
 
-    return f"""// TERMINAL GAMMA WDO - 9 NIVEIS ACIMA + 9 ABAIXO (PROFIT PRO)
+    return f"""// =========================================================================
+// TERMINAL GAMMA WDO - GRADE ±8% + CALIBRACAO ABERTURA (PROFIT PRO)
+// =========================================================================
+input
+  Abertura_Pregao(0); // Digite a abertura do WDO (ex: 5810.5) ou deixe 0 para manter base
+
 var
   linesDrawn : boolean;
+  Fator, SpotPlot : float;
 
 begin
-  Plot({spot_int}.0);
+  if (Abertura_Pregao > 0) then
+    Fator := Abertura_Pregao / {spot_int}.0
+  else
+    Fator := 1.0;
+
+  SpotPlot := Round(({spot_int}.0 * Fator) * 2) / 2;
+  Plot(SpotPlot);
   SetPlotColor(1, clAqua);
   SetPlotWidth(1, 2);
 
@@ -541,10 +609,72 @@ ntsl_sim = gerar_ntsl_wdo(simplificado=True)
 
 g1, g2 = st.columns(2)
 with g1:
-    st.markdown("#### 📊 1. Indicador WDO Técnico (GEX / DEX / Vol)")
-    st.download_button("📥 Baixar WDO Técnico (.txt)", ntsl_tec, "Indicador_WDO_Tecnico.txt", "text/plain", key="dl_wdo_t")
+    st.markdown("#### 📊 1. Indicador WDO Técnico ±8% (GEX / DEX / Vol)")
+    st.download_button("📥 Baixar WDO Técnico ±8% (.txt)", ntsl_tec, "Indicador_WDO_Tecnico_8pct.txt", "text/plain", key="dl_wdo_t")
     st.code(ntsl_tec, language="text")
 with g2:
-    st.markdown("#### ⚡ 2. Indicador WDO Simplificado (Pregão)")
-    st.download_button("📥 Baixar WDO Simplificado (.txt)", ntsl_sim, "Indicador_WDO_Simples.txt", "text/plain", key="dl_wdo_s")
+    st.markdown("#### ⚡ 2. Indicador WDO Simplificado ±8% (Pregão)")
+    st.download_button("📥 Baixar WDO Simplificado ±8% (.txt)", ntsl_sim, "Indicador_WDO_Simples_8pct.txt", "text/plain", key="dl_wdo_s")
     st.code(ntsl_sim, language="text")
+
+st.write("")
+st.markdown("### 🧪 GERADOR DE TESTE • WDO (±8%) + AGRESSÃO EDITÁVEL (1 MINUTO)")
+st.caption("Indicador separado para testes: Amarelo (5k–9.999) • Ciano (10k–14.999) • Fúcsia (15k+) com níveis editáveis nos parâmetros do Profit.")
+
+def criar_teste_agressao_wdo(cod_base, agr1=5000, agr2=10000, agr3=15000):
+    cab_novo = f"""input
+  Abertura_Pregao(0);       // Digite a abertura do WDO ou deixe 0
+  Agressao_Nivel_1({agr1}); // Amarelo: de Nivel 1 ate Nivel 2 - 1
+  Agressao_Nivel_2({agr2}); // Ciano:   de Nivel 2 ate Nivel 3 - 1
+  Agressao_Nivel_3({agr3}); // Fuscia:  a partir de Nivel 3 em diante
+
+var
+  linesDrawn : boolean;
+  Fator, SpotPlot, AccSaldo, SaldoCandle, AbsSaldo : float;"""
+
+    bloco_agr = """
+  // Detector de Agressao Liquida no Candle (1 Minuto)
+  AccSaldo    := AccAgressSaldo(1);
+  SaldoCandle := AccSaldo - AccSaldo[1];
+  AbsSaldo    := Abs(SaldoCandle);
+
+  if (AbsSaldo >= Agressao_Nivel_3) then
+    PaintBar(clFuchsia)
+  else if (AbsSaldo >= Agressao_Nivel_2) then
+    PaintBar(clAqua)
+  else if (AbsSaldo >= Agressao_Nivel_1) then
+    PaintBar(clYellow);
+
+  if (SaldoCandle >= Agressao_Nivel_1) then
+  begin
+    Plot2(Low - (2 * MinPriceIncrement));
+    SetPlotColor(2, clLime);
+    SetPlotWidth(2, 3);
+  end
+  else if (SaldoCandle <= -Agressao_Nivel_1) then
+  begin
+    Plot3(High + (2 * MinPriceIncrement));
+    SetPlotColor(3, clRed);
+    SetPlotWidth(3, 3);
+  end;
+end;"""
+
+    cod_m = cod_base.replace("""input
+  Abertura_Pregao(0); // Digite a abertura do WDO (ex: 5810.5) ou deixe 0 para manter base
+
+var
+  linesDrawn : boolean;
+  Fator, SpotPlot : float;""", cab_novo)
+    return cod_m[:-4] + bloco_agr
+
+t_w1, t_w2 = st.columns(2)
+with t_w1:
+    st.markdown("#### 🧪 Teste WDO Técnico + Agressão")
+    ct_w_tec = criar_teste_agressao_wdo(ntsl_tec, 5000, 10000, 15000)
+    st.download_button("📥 Baixar Teste WDO Técnico (.txt)", ct_w_tec, "Teste_WDO_Tecnico_Agressao.txt", "text/plain", key="dl_tw_t")
+    st.code(ct_w_tec, language="text")
+with t_w2:
+    st.markdown("#### 🧪 Teste WDO Simplificado + Agressão")
+    ct_w_sim = criar_teste_agressao_wdo(ntsl_sim, 5000, 10000, 15000)
+    st.download_button("📥 Baixar Teste WDO Simplificado (.txt)", ct_w_sim, "Teste_WDO_Simples_Agressao.txt", "text/plain", key="dl_tw_s")
+    st.code(ct_w_sim, language="text")
